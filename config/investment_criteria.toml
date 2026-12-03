@@ -1,0 +1,75 @@
+guide_version = 1
+guide_date = 2026-12-02
+
+[scoring]
+minimum = 0
+maximum = 5
+total_maximum = 100
+intermediate_scores = [2, 4]
+
+[thresholds]
+advance_minimum = 80
+ask_for_more_minimum = 60
+
+# Apply overrides in the listed order. A cap only lowers a verdict.
+[verdict_overrides]
+order = ["sector_fit", "missing_information"]
+
+[verdict_overrides.sector_fit]
+maximum_score = 1
+verdict = "pass"
+
+[verdict_overrides.missing_information]
+criterion_score = 0
+applies_to = ["facts", "criteria"]
+maximum_verdict = "ask_for_more"
+
+[evidence]
+deck_only = true
+missing_flag = "not_in_deck"
+manual_review_flag = "please_verify"
+numeric_check = "match_cited_slide_embedded_text"
+manual_review_numbers = ["image_only", "chart"]
+nonnumeric_check = "second_model_call_on_cited_slide"
+nonnumeric_model_check_is_conclusive = false
+
+[criteria.sector_fit]
+weight_percent = 25
+[criteria.sector_fit.anchors]
+"0" = "Not a technology company, or the sector is unclear."
+"1" = "Technology company outside the target sectors."
+"3" = "Adjacent to a target sector, or a target sector is only part of the business."
+"5" = "Core business is fintech, e-commerce, a marketplace, or enterprise AI for businesses."
+
+[criteria.stage_and_round]
+weight_percent = 15
+[criteria.stage_and_round.anchors]
+"0" = "Stage and round are not stated."
+"1" = "Idea only, or Series C or later."
+"3" = "In range but unclear, or pre-seed with a working product."
+"4" = "Series B."
+"5" = "Seed through Series A, with a live product and a clearly stated round."
+
+[criteria.traction]
+weight_percent = 20
+[criteria.traction.anchors]
+"0" = "No evidence, or forecasts only."
+"1" = "No revenue. Only users, pilots, or a waitlist."
+"3" = "Some revenue or paying customers, but small, partial, or with no trend."
+"5" = "Quantified revenue with growth shown over time."
+
+[criteria.team]
+weight_percent = 25
+[criteria.team.anchors]
+"0" = "No team information."
+"1" = "Backgrounds mostly unrelated to the business."
+"3" = "Relevant experience without a track record, or one clear gap in the team."
+"5" = "Direct sector experience and a track record across business and technical roles."
+
+[criteria.market_focus]
+weight_percent = 15
+[criteria.market_focus.anchors]
+"0" = "Geography is not stated."
+"1" = "No link to a target region."
+"3" = "Founded elsewhere, with founders or a main market clearly linked to a target region."
+"5" = "Founded in Uzbekistan, Central Asia, the Caucasus, or MENA."

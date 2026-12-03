@@ -1,0 +1,7 @@
+# Proposed direct dependencies. Versions will be selected when setup is approved.
+PyMuPDF
+httpx
+pydantic>=2,<3
+python-dotenv
+streamlit
+pytest
