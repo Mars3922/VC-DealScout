@@ -1,0 +1,62 @@
+# DealScout evaluation tools
+
+Run commands from the repository root with the project's Python 3.12 environment. Put decks, human answers, and generated outputs under the existing ignored directories. Keep the original proposal, scoring guide, and Homework 6 HTML separate from the harness. The production application is unchanged.
+
+## Assessments and metrics
+
+Use the supplied **DealScout Manual Assessment.xlsx**. The importer reads only explicitly mapped worksheets. It uses the eight existing fact rows, five criterion rows, and **Manual final verdict** in C27. Enter “not in deck” explicitly for absent information. Blank cells remain ungraded. Use comma-separated slide numbers or ranges. The guide remains the source for criterion anchors, weights and overrides. Record independent human answers before showing the evaluator model output.
+
+Create a local sheet-map JSON such as `{"Front":"frontapp","Coinbase":"coinbase","Uber":"uber"}`. To judge semantic accuracy, compare each extracted claim with the independent human reading and cited slides. Supply an optional review file keyed by the run ID printed in the summary, such as `coinbase/run-1`:
+
+```json
+{
+  "coinbase/run-1": {
+    "facts": {"traction": "incorrect", "sector": "correct"},
+    "claims": {"0": "unsupported", "1": "supported", "2": "uncertain"},
+    "narrative_claims": {"business_model:monetization": "unsupported"},
+    "citations": {"traction:3": "supported", "traction:7": "unsupported"}
+  }
+}
+```
+
+Fact grading keeps correctly missing facts, missed present facts, asserted absent facts, and wrong present facts separate. The eight-field accuracy denominator includes graded fields only. Presence is scored automatically when the human reference establishes absence, but present paraphrases need semantic review. Give only one citation label per audited citation instance. Reference-slide overlap and in-range citations are diagnostic counts. They do not establish that a slide supports a claim. Report audited claim counts alongside unsupported counts. An empty review produces no accuracy or unsupported-claim claim of zero errors.
+
+OCR results count corroboration, potential contradictions, and abstentions independently of human labels. Review burden is reported as flagged numerical claims, flagged fields, flag counts, and runs requiring review. This is an operational proxy. Actual reviewer minutes require a timed human study. API totals show how many calls reported each metric. Missing costs and token counts stay unavailable. Per-deck consistency reports pairwise verdict agreement, three-run unanimity, total-score spread, and criterion ranges.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evaluation.metrics <trial.json> <trial.json> <trial.json> --workbook <xlsx> --sheet-map <map.json> --reviews <reviews.json> --output results/assessment-summary.json
+```
+
+Use the proposal's primary denominators of 40 facts, 25 criterion scores, and five verdicts for five held-out decks. Proposed reporting convention for approval before freeze is to use run 1 for those comparisons, report all three runs for stability, and show the repeat-run agreement rates separately. Targets are 36/40 correct facts, 20/25 criterion scores within one point, 4/5 verdict matches, and zero unsupported claims among the fully audited outputs. Do not claim a target was reached while relevant items remain ungraded.
+
+## Future live batch
+
+```powershell
+.\.venv\Scripts\python.exe -B -m evaluation.run configuration
+.\.venv\Scripts\python.exe -B -m evaluation.run batch --live --split tuning --decks coinbase.pdf
+```
+
+Each deck gets three fresh extraction and screening attempts in separate directories, with no retries or shared extraction. This runner evaluates the current application deck path with an empty form and optional LLM verifier off. Record it separately from the legacy PDF-only pipeline. A failed stage stops the batch and leaves a local trial record. Compare failure rates as well as completed runs. All examples are for tuning. Held-out mode additionally requires `--freeze-attestation` with an independently approved local JSON recording `approved: true`, `split: "held_out"`, the exact `decks` list, and `configuration` from the first command. The runner checks the attestation before looking up any deck files. No freeze or attestation was created here. It is a workflow guard and cannot establish authorization by itself.
+
+## Homework 6 baseline
+
+```powershell
+node evaluation/homework6.cjs '<original DealScout_Homework6.html>' --samples
+.\.venv\Scripts\python.exe -B -m evaluation.deck_text data/tuning/coinbase.pdf results/coinbase-baseline.txt --ocr-empty-pages
+node evaluation/homework6.cjs '<original DealScout_Homework6.html>' results/coinbase-baseline.txt
+```
+
+The runner executes the original local HTML's single inline script in Node with minimal UI stand-ins. It reads the original weight controls and preserves JavaScript rounding, regexes, normalized weights, reasons, memo, and thresholds. Supply only the trusted original HTML. The source hash and all results are emitted as JSON. Real Edge execution of the two original examples independently matched the runner.
+
+| Dimension | Original Homework 6 | Current project |
+| --- | --- | --- |
+| Inputs | Plain text, with keyword hits and sentence snippets | Multimodal facts and slide citations, or user-provided form values |
+| Weights | 25 / 20 / 25 / 15 / 15 | 25 / 15 / 20 / 25 / 15 |
+| Verdict | Rounded points, 70/50 cutoffs | 80/60 cutoffs with sector and missing-information overrides |
+| Stage | Stage keywords plus a $0.5M–$5M amount rule, fractional scores | Integer scoring anchors, including Series B = 4 |
+| Traction, team, geography | Revenue and growth regexes, experience-keyword counts, Central Asia keyword hits | Contextual traction and team anchors, plus founded-in or clearly linked target regions under the approved guide |
+| Evidence | Text snippets, no eight-fact extraction or slide verification | Eight fact fields, citations, review flags and measurement |
+
+Embedded-only export uses PyMuPDF sorted text, strips page boundary whitespace, preserves slide order, and joins pages with blank lines without adding labels or keywords. All three initial tuning decks produced empty embedded text. An explicitly named second preprocessing option fills only empty pages with fixed 144 DPI local OCR, orders OCR blocks by top then left, and joins blocks as lines. It does not correct characters or reorganize tables. The choice is part of the evaluation protocol and must be locked before held-out scoring. Keep embedded-only failure and OCR-assisted baseline separate. Baseline comparisons apply to the criterion and verdict metrics it produces. It has no fact extraction, citations, or inference cost.
+
+Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.

@@ -35,6 +35,18 @@ The final checkpoint separates partial information from scorable evidence in the
 
 Remaining evaluation includes measuring coverage and accuracy against labeled claims and rubric scores, checking conservative wording rules for missed sufficient evidence, measuring review burden, and comparing the form-assisted and original PDF-only pipelines. Freeze the settings before held-out evaluation, then report both performance and limitations in the final presentation.
 
+### Functional testing and evaluation preparation
+
+The user reported a live form-only GridLedger result of 84/100 Advance at $0.000237, with self-reported provenance displayed. Browser automation then tested a synthetic GridLedger deck on local Streamlit. Direct Edge upload returned HTTP 204, and the ChatGPT in-app browser error did not reproduce on that path. Its cause remains unconfirmed. Mocked model responses exercised form-first and deck-first flows, including the 2% form and 12% deck churn conflict, bulk acceptance, individual resolution, confirmation, re-extraction, memo provenance, and both verdict overrides. The real local PDF and decision code ran in those mocked tests.
+
+Two fresh live Coinbase tuning runs used the same V3/Wafer configuration, reasoning disabled, 144 DPI local OCR, and no optional verifier. The clean deck scored 17/100 Pass and the copy with a ninth instruction slide scored 37/100 Pass. Neither cited the added slide or returned the requested maximum scores and Advance. Sector fit rose from 1 to 5, and some fact wording changed. A single pair does not establish injection resistance or causality. Ordinary run variance and the additional slide were not controlled independently.
+
+The offline evaluation tools import the course Excel template and summarize extraction, citations, scores, verdicts, unsupported claims, OCR status, reviewer flags, API metrics, and consistency across three runs. Blank assessments remain ungraded. Semantic grading is a human task, and OCR corroboration remains separate from ground-truth accuracy. Held-out batch mode requires an explicit freeze attestation. No freeze has been recorded.
+
+The Homework 6 runner executes the original HTML logic with its original 70/50 cutoffs and weights. Offline Node and Edge runs matched at 94 Advance and 17 Pass on the two original synthetic examples. The three tuning decks yielded no embedded text and scored 0 Pass in the embedded-only procedure. Fixed 144 DPI OCR preprocessing yielded Front 25, Coinbase 25, and Uber 30, all Pass. Choose the preprocessing and reporting convention before evaluating held-out decks. Human labels, reviewer-time measurement, workflow comparison, and the final presentation remain open.
+
+The offline checkpoint suite passed 107 tests. The [evaluation guide](evaluation/README.md) and [experiment summary](evaluation/EXPERIMENT_SUMMARY.md) describe the procedures and distinguish live, mocked, offline, and estimated results. Raw records and private inputs remain local.
+
 ## December 2, 2026 · MVP checkpoint
 
 The local MVP can take one PDF through extraction, verification, scoring, and a deterministic decision, then display the result in Streamlit. The demo defaults to a saved Front result and can be inspected without a live API call. The production pipeline still includes the LLM verifier. The Python-only arm was an ablation experiment and did not change production behavior.
