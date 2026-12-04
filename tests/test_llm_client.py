@@ -181,3 +181,67 @@ def test_truncated_response_keeps_diagnostics(env_path):
     assert error.value.metrics.finish_reason == "length"
     assert error.value.metrics.native_finish_reason == "MAX_TOKENS"
     assert error.value.metrics.reasoning_tokens == 42
+
+
+@pytest.mark.parametrize(
+    ("content", "finish", "expected"),
+    [
+        ('{"claims":[]}', "stop", [("missing", ("company",), "string")]),
+        ('{"company":1,"claims":[{"state":"actual","value":"1"}]}', "stop",
+         [("string_type", ("company",), "string"), ("int_type", ("claims", 0, "value"), "integer")]),
+        ('{"company":"A","claims":[{"state":"guess","value":1}]}', "stop",
+         [("literal_error", ("claims", 0, "state"), 'One of "actual", "forecast"')]),
+        ('{"company":', "stop", [("json_invalid", (), "Valid JSON object")]),
+        ('{"company":"A","claims":[', "length",
+         [("truncated", (), "Complete JSON object"), ("json_invalid", (), "Valid JSON object")]),
+    ],
+)
+def test_local_diagnostic_includes_safe_paths_and_metrics(env_path, tmp_path, content, finish, expected):
+    from typing import Literal
+
+    class Claim(BaseModel):
+        state: Literal["actual", "forecast"]
+        value: int
+
+    class Result(BaseModel):
+        company: str
+        claims: list[Claim]
+
+    def handle(_):
+        return httpx.Response(200, json={
+            "provider": "Wafer", "choices": [{"message": {"content": content},
+                                               "finish_reason": finish, "native_finish_reason": finish}],
+            "usage": {"prompt_tokens": 13, "completion_tokens": 50, "total_tokens": 63,
+                      "completion_tokens_details": {"reasoning_tokens": 0}},
+        })
+
+    folder = tmp_path / "diagnostics"
+    with OpenRouterClient(env_path=env_path, max_retries=0, diagnostic_dir=folder,
+                          transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(OpenRouterError) as captured:
+            client.complete_structured("Score.", Result, max_tokens=50)
+    error = captured.value
+    assert [(issue.code, issue.path, issue.expected) for issue in error.validation_issues] == expected
+    logs = list(folder.glob("*.json"))
+    assert logs == [error.diagnostic_path]
+    saved = json.loads(logs[0].read_text(encoding="utf-8"))
+    assert saved["model_response"] == content
+    assert saved["metrics"]["provider"] == "Wafer"
+    assert saved["metrics"]["finish_reason"] == saved["metrics"]["native_finish_reason"] == finish
+    assert saved["metrics"]["output_token_limit"] == 50
+    assert saved["metrics"]["input_tokens"] == 13 and saved["metrics"]["output_tokens"] == 50
+    assert saved["metrics"]["reasoning_tokens"] == 0 and saved["metrics"]["total_tokens"] == 63
+    assert all(issue["message"] for issue in saved["issues"])
+
+
+def test_diagnostic_content_redacts_echoed_credentials(env_path, tmp_path):
+    raw = f'{{"slide":"wrong","title":"{TEST_KEY}","Authorization":"Bearer unrelated-password",' \
+          '"api_key":"different-provider-key","notes":"use ghp_1234567890abcdefghijklmnop"'
+    transport = httpx.MockTransport(lambda _: reply(raw))
+    with OpenRouterClient(env_path=env_path, diagnostic_dir=tmp_path, transport=transport) as client:
+        with pytest.raises(OpenRouterError) as captured:
+            client.complete_structured("Read the title.", Answer)
+    saved = captured.value.diagnostic_path.read_text(encoding="utf-8")
+    for secret in (TEST_KEY, "unrelated-password", "different-provider-key", "ghp_1234567890abcdefghijklmnop"):
+        assert secret not in saved and secret not in str(captured.value)
+    assert '"slide":' in json.loads(saved)["model_response"]

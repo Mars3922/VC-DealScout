@@ -1,0 +1,10 @@
+# Optional CPU OCR wheels tested on 64-bit Windows with Python 3.12.
+rapidocr==3.10.0
+opencv-python-headless==5.1.0.95
+onnxruntime==1.32.0
+pyclipper==1.4.0
+Shapely==2.2.0
+omegaconf==2.4.0
+tqdm==4.70.1
+six==1.17.0
+colorlog==6.12.0

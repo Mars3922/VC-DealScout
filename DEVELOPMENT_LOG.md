@@ -1,5 +1,40 @@
 # VC DealScout Development Log
 
+## December 3, 2026 · Form-first workflow and local OCR
+
+The app now separates **Extract deck** from **Run Screening**. A user can begin with either source. Upload and re-extraction add suggestions without changing entries. Bulk acceptance skips conflicts. A conflicting item can keep the form value or explicitly accept the deck value. Confirmation records retain the origin, selected value, slide references, and displaced form value when applicable. Editing a field clears its current endorsement and conflict resolution. The original deck versions are saved as separate checkpoints.
+
+V3 returns the existing eight facts, company name, founding geography, and atomic numerical claims in one request. Claims carry literal expressions and structured sign, scale, currency, unit, period, and time basis. Each claim cites its own slides. Citation differences from the parent fact remain nonfatal diagnostics, separate from semantic classification and OCR. OCR records are separate and never rewrite the extraction. Fixed 144 DPI RapidOCR checks each relevant slide once and the matcher links text and numbers by placement. OCR is optional at installation and becomes a review flag when unavailable. Optional LLM verification is advisory and can fail without blocking form scoring.
+
+Merged-profile scoring reuses the configured rubric, Series B anchor, decision rules, and local validation. Scores can cite an application field without a slide. The original PDF-only pipeline and saved Front demo remain available. Initial integration used mocked API responses. The subsequent controlled tuning runs are recorded below. Held-out decks were not accessed.
+
+### OCR evidence behind the integration
+
+- The 144 DPI assisted benchmark corroborated 22/23 positives with zero false confirmations among 54 negatives. At 200 DPI, the Front churn approximation marker became a minus sign at 0.9986 confidence and falsely corroborated a negative control. Adaptive retries could reproduce that error by stopping at a matching read.
+- Removing manual regions at 144 DPI corroborated 17/23 positives, with no false confirmation among the same 54 controls. Three bare chart-axis values were deliberately left for review. Front's approximate churn was correctly paired with the metric, while the Series A amount still read as `$1OM`. Confidence is a routing signal, and OCR corroboration is not independent verification.
+- Preserve the previous OCR artifacts and architecture ablation records under ignored `results/`. The new workflow does not retune DPI or replace the original evaluation pipeline.
+
+### Integration tests and open evaluation tasks
+
+- Mocked tests cover one-call V3 output, invalid claim citations, OCR unavailable, conflict and confirmation rules, form and deck order, re-extraction, score evidence references, optional-verifier failure, and required scoring failure.
+- Validate V3's ability to generate accurate claim components on additional tuning decks. The benchmark supplied claim components, and the matcher can abstain on paraphrases, dense charts, unfamiliar tables, or missing qualifications. Image-only numbers retain manual-review flags.
+- Explicit founding geography is a separate form input. Free-text market descriptions and financing or traction narratives are matched conservatively. Semantically equivalent wording may still need user confirmation.
+- Compare the form-assisted workflow and original automated PDF-only workflow separately. Use more tuning decks, measure claim and rubric accuracy, review burden, cost, and latency, and freeze the evaluation configuration before opening held-out decks. Preserve the distinctions in the final presentation.
+
+### Initial live tuning and local checkpoint
+
+| Deck | Workflow state | Scores in rubric order | Weighted verdict | OCR | End-to-end | API cost |
+| --- | --- | --- | --- | --- | --- | --- |
+| Front | Saved pre-fix live baseline | 1 / 5 / 5 / 5 / 0 | 65, Pass by sector override | 6/22 corroborated | 52.24 s | $0.00313452 |
+| Coinbase | After contradiction and scoring-input fixes | 3 / 0 / 3 / 0 / 0 | 27, Pass by threshold | 0/4 corroborated | 11.07 s | $0.00119843 |
+| Uber | After contradiction and scoring-input fixes | 1 / 0 / 1 / 0 / 0 | 9, Pass with sector override | 0/10 corroborated | 12.24 s | $0.00157861 |
+
+Each run used Wafer for DeepSeek, V3 extraction at 96 DPI, fixed 144 DPI RapidOCR, reasoning disabled, and no auxiliary LLM verifier. These are provisional evidence-limited results. Coinbase and Uber had only insufficient OCR findings, so the absence of detected contradictions does not establish accuracy. Uber's scenario figures were withheld from historical traction. In the Front offline replay, the linked OCR wording showed approximate churn where extraction reported a negative sign, and the revised scorer withheld that claim.
+
+The final checkpoint separates partial information from scorable evidence in the application workflow. Offline replay treated Uber's advisor count and legal filing as partial and identified missing team experience and founding geography. Both Uber and Coinbase retained their product descriptions with monetization missing. Explicit team background, monetization, and founding-location evidence still qualified. The saved live scores and records were preserved. The full suite passed 103 tests, with no new inference.
+
+Remaining evaluation includes measuring coverage and accuracy against labeled claims and rubric scores, checking conservative wording rules for missed sufficient evidence, measuring review burden, and comparing the form-assisted and original PDF-only pipelines. Freeze the settings before held-out evaluation, then report both performance and limitations in the final presentation.
+
 ## December 2, 2026 · MVP checkpoint
 
 The local MVP can take one PDF through extraction, verification, scoring, and a deterministic decision, then display the result in Streamlit. The demo defaults to a saved Front result and can be inspected without a live API call. The production pipeline still includes the LLM verifier. The Python-only arm was an ablation experiment and did not change production behavior.

@@ -66,6 +66,71 @@ class DeckFacts(BaseModel):
     use_of_funds: ExtractedFact
 
 
+FactName = Literal[
+    "company_description", "sector", "market_and_geography", "business_model",
+    "traction", "team", "round", "use_of_funds",
+]
+
+
+class NumericalClaim(BaseModel):
+    field: FactName
+    metric: NonEmptyText
+    magnitude: Annotated[str, StringConstraints(pattern=r"^\d+(?:\.\d+)?$")]
+    sign: Literal["unsigned", "positive", "negative"]
+    approximation: Literal["~", "≈", "about", "approximately"] | None
+    currency: NonEmptyText | None
+    scale: NonEmptyText | None
+    unit: NonEmptyText | None
+    reporting_period: NonEmptyText | None
+    time_basis: Literal["actual", "forecast", "unspecified"]
+    source_expression: NonEmptyText
+    evidence_components: Annotated[list[NonEmptyText], Field(min_length=1, max_length=6)]
+    slide_numbers: Annotated[list[SlideNumber], Field(min_length=1)]
+
+
+class StructuredDeckExtraction(BaseModel):
+    facts: DeckFacts
+    company_name: ExtractedFact
+    founding_geography: ExtractedFact
+    numerical_claims: list[NumericalClaim]
+
+
+@dataclass(frozen=True, slots=True)
+class NumericalClaimDiagnostic:
+    claim_index: int
+    field: FactName
+    claim_slides: tuple[int, ...]
+    parent_slides: tuple[int, ...]
+    slides_outside_parent: tuple[int, ...]
+    semantic_flags: tuple[str, ...]
+
+
+class ApplicationForm(BaseModel):
+    company_name: str = ""
+    company_description: str = ""
+    sector: str = ""
+    market_and_geography: str = ""
+    founding_geography: str = ""
+    business_model: str = ""
+    traction: str = ""
+    team: str = ""
+    round: str = ""
+    use_of_funds: str = ""
+
+
+class FieldConfirmation(BaseModel):
+    deck_id: str
+    value: str
+    slide_numbers: tuple[SlideNumber, ...]
+    primary_source: Literal["application_form", "pitch_deck"] = "pitch_deck"
+    replaced_form_value: str | None = None
+
+
+class ConflictResolution(BaseModel):
+    deck_id: str
+    primary_value: str
+
+
 class CriterionScore(BaseModel):
     score: CriterionScoreValue
     reason: NonEmptyText

@@ -27,6 +27,7 @@ def write_record(path, data):
 def test_saved_demo_displays_without_calling_pipeline(monkeypatch):
     monkeypatch.setattr(screening_ui, "run_screening", lambda *args, **kwargs: pytest.fail("Demo called pipeline"))
     app = AppTest.from_file(str(ROOT / "app.py")).run()
+    app.radio[0].set_value("Saved demo").run()
     assert not app.exception
     assert any("No API calls" in info.value for info in app.info)
     assert [metric.label for metric in app.metric] == ["Reported API cost", "Tokens", "Execution time"]

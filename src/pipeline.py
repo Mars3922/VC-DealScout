@@ -14,10 +14,13 @@ import httpx
 from pydantic import BaseModel
 
 from .decision import Decision, calculate_decision, load_rubric
-from .extractor import ExtractionResult, extract_deck
+from .extractor import ExtractionResult, StructuredExtractionResult, extract_application_deck, extract_deck
 from .llm_client import OpenRouterClient, OpenRouterError, RequestMetrics
 from .pdf_processor import PDFProcessingError
-from .scorer import EvidencePreparation, ScoreResult, prepare_scoring_evidence, score_investment
+from .ocr_evidence import OCRReport, verify_numerical_claims
+from .profile_merge import ProfileField, merge_profile
+from .schemas import ApplicationForm, ConflictResolution, FieldConfirmation
+from .scorer import EvidencePreparation, ScoreResult, prepare_scoring_evidence, score_application, score_investment
 from .verifier import VerificationResult, verify_evidence
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +88,33 @@ class PipelineResult:
     elapsed_seconds: float
 
 
+@dataclass(frozen=True, slots=True)
+class ApplicationDeck:
+    run_dir: Path
+    pdf_path: Path
+    extraction: StructuredExtractionResult
+    ocr: OCRReport
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationScreening:
+    run_dir: Path
+    assessment_completeness: Literal["complete", "evidence_limited", "failed"]
+    human_review_required: bool
+    profile: tuple[ProfileField, ...]
+    original_form: ApplicationForm
+    deck: ApplicationDeck | None
+    auxiliary_review: VerificationResult | None
+    auxiliary_failure: str | None
+    scoring: ScoreResult | None
+    decision: Decision | None
+    failure: PipelineFailure | None
+    stages: tuple[StageRecord, ...]
+    total_api_cost: float | None
+    elapsed_seconds: float
+
+
 def _json_value(value):
     if isinstance(value, BaseModel):
         return value.model_dump(mode="json")
@@ -103,6 +133,144 @@ def _save(path: Path, data) -> None:
     with path.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, default=_json_value, ensure_ascii=False, indent=2)
         stream.write("\n")
+
+
+def extract_for_application(
+    pdf: str | Path, config: PipelineConfig = PipelineConfig(), *, transport=None, progress=None,
+) -> ApplicationDeck:
+    """Explicit upload action. Score and auxiliary verification are separate."""
+    started = perf_counter()
+    path = Path(pdf).resolve()
+    run_dir = config.results_dir / ("deck-" + uuid4().hex[:12])
+    run_dir.mkdir(parents=True, exist_ok=False)
+    _save(run_dir / "configuration.json", {"source_pdf": path, "prompt_version": "V3", "ocr_dpi": 144})
+    try:
+        measured = _MeasuredTransport(
+            transport if transport is not None else httpx.HTTPTransport(retries=0, trust_env=False),
+            config.max_request_bytes,
+        )
+        with OpenRouterClient(env_path=config.env_path, timeout=config.timeout_seconds,
+                              max_retries=0, transport=measured) as client:
+            if client.model_id != config.model_id:
+                raise ValueError("Configured model does not match the model in .env.")
+            extraction = extract_application_deck(path, client)
+        _save(run_dir / "extraction.json", extraction)
+        if progress:
+            progress(70, text="Checking cited numbers with local OCR")
+        ocr = verify_numerical_claims(path, extraction.extracted.numerical_claims)
+        _save(run_dir / "ocr.json", ocr)
+    except (OpenRouterError, ValueError, OSError) as error:
+        _save(run_dir / "failure.json", {
+            "error_type": type(error).__name__,
+            "metrics": error.metrics if isinstance(error, OpenRouterError) else None,
+        })
+        raise
+    deck = ApplicationDeck(run_dir, path, extraction, ocr, perf_counter() - started)
+    _save(run_dir / "result.json", deck)
+    return deck
+
+
+def run_application_screening(
+    form: ApplicationForm, deck: ApplicationDeck | None = None,
+    config: PipelineConfig = PipelineConfig(), *, confirmations: dict[str, FieldConfirmation] | None = None,
+    resolutions: dict[str, ConflictResolution] | None = None, auxiliary: bool = False,
+    transport=None,
+) -> ApplicationScreening:
+    """Score the current merged snapshot only when requested."""
+    started = perf_counter()
+    profile = merge_profile(
+        form, deck.extraction.extracted if deck else None,
+        deck_id=deck.run_dir.name if deck else None, ocr_findings=deck.ocr.findings if deck else (),
+        claim_diagnostics=deck.extraction.claim_diagnostics if deck else (),
+        confirmations=confirmations, resolutions=resolutions,
+    )
+    if not any(row.value for row in profile if row.name != "company_name"):
+        raise ValueError("Enter screening information or extract a deck before running screening.")
+    run_dir = config.results_dir / ("app-" + uuid4().hex[:12])
+    run_dir.mkdir(parents=True, exist_ok=False)
+    _save(run_dir / "configuration.json", {
+        "source_pdf": deck.pdf_path if deck else Path("application-form"), "deck_record": deck.run_dir if deck else None,
+        "auxiliary_verification_requested": auxiliary, "scoring_reasoning": "none",
+    })
+    rubric = load_rubric(config.rubric_path)
+    _save(run_dir / "rubric.json", rubric)
+    _save(run_dir / "profile.json", {"original_form": form, "profile": profile})
+    measured = _MeasuredTransport(
+        transport if transport is not None else httpx.HTTPTransport(retries=0, trust_env=False),
+        config.max_request_bytes,
+    )
+    stages = []
+    if deck:
+        stages.append(StageRecord("saved_extraction", "completed", deck.elapsed_seconds - deck.ocr.elapsed_seconds,
+                                  deck.extraction.metrics, prompt_version="V3", api_attempted=True))
+        stages.append(StageRecord("ocr", deck.ocr.status, deck.ocr.elapsed_seconds))
+    advisory = advisory_failure = scoring = decision = failure = None
+    stage_start = perf_counter()
+    try:
+        with OpenRouterClient(env_path=config.env_path, timeout=config.timeout_seconds,
+                              max_retries=0, transport=measured) as client:
+            if client.model_id != config.model_id:
+                raise ValueError("Configured model does not match the model in .env.")
+            if auxiliary and deck:
+                try:
+                    advisory = verify_evidence(deck.pdf_path, deck.extraction.extracted.facts, client)
+                except (OpenRouterError, ValueError, OSError) as error:
+                    advisory_failure = "The optional slide review did not complete."
+                    advisory_metrics = error.metrics if isinstance(error, OpenRouterError) else None
+                else:
+                    advisory_metrics = advisory.metrics
+                stages.append(StageRecord(
+                    "auxiliary_verification", "failed" if advisory_failure else "completed",
+                    perf_counter() - stage_start, advisory_metrics, measured.request_bytes,
+                    prompt_version="structured-evidence", api_attempted=measured.sent,
+                ))
+            stage_start = perf_counter()
+            measured.request_bytes, measured.sent = None, False
+            scoring = score_application(profile, client, rubric=rubric)
+            stages.append(StageRecord(
+                "scoring", "completed", perf_counter() - stage_start, scoring.metrics,
+                measured.request_bytes, prompt_version="application", api_attempted=measured.sent,
+            ))
+        flags = tuple(f"{row.name}: review source or evidence." for row in profile if row.needs_review)
+        flags += tuple(
+            f"{row.name}, claim {item.diagnostic.claim_index}: {note}."
+            for row in profile for item in row.numerical_claims
+            for note in (
+                *(("independent citation differs from parent",) if item.diagnostic.slides_outside_parent else ()),
+                *item.diagnostic.semantic_flags,
+            )
+        )
+        if deck:
+            flags += tuple(
+                f"{finding.field}, claim {finding.claim_index}: {finding.reason}"
+                for finding in deck.ocr.findings if finding.status == "potential_contradiction"
+            )
+        if advisory:
+            flags += tuple(f"{row.field}: auxiliary slide finding needs review." for row in advisory.fields
+                           if row.please_verify or row.status not in {"model_supported", "not_in_deck"})
+        if advisory_failure:
+            flags += (advisory_failure,)
+        decision = calculate_decision(
+            {name: score.score for name, score in scoring.scores}, rubric,
+            missing_facts=scoring.evidence.missing_facts, missing_criteria=scoring.missing_criteria,
+            review_flags=scoring.review_flags + flags,
+        )
+    except (OpenRouterError, ValueError, OSError) as error:
+        metrics = error.metrics if isinstance(error, OpenRouterError) else None
+        message = str(error) if isinstance(error, OpenRouterError) else "The application could not be scored."
+        failure = PipelineFailure("scoring", type(error).__name__, message)
+        stages.append(StageRecord("scoring", "failed", perf_counter() - stage_start, metrics,
+                                  measured.request_bytes, api_attempted=measured.sent))
+    limited = bool(decision and (decision.missing_information or decision.review_flags))
+    costs = [stage.metrics.cost if stage.metrics else None for stage in stages if stage.api_attempted]
+    result = ApplicationScreening(
+        run_dir, "failed" if failure else "evidence_limited" if limited else "complete",
+        bool(failure or limited), profile, form, deck, advisory, advisory_failure, scoring,
+        decision, failure, tuple(stages), sum(costs) if all(cost is not None for cost in costs) else None,
+        perf_counter() - started,
+    )
+    _save(run_dir / "result.json", result)
+    return result
 
 
 class _MeasuredTransport(httpx.BaseTransport):

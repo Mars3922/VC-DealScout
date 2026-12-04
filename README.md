@@ -1,6 +1,6 @@
 # VC DealScout
 
-VC DealScout is a Yale Introduction to AI Applications course project. The MVP screens one startup pitch deck PDF at a time and produces a landscape memo with eight extracted facts, slide citations, five weighted investment scores, and a screening verdict. It lists evidence gaps and human-review requirements separately from the verdict.
+VC DealScout is a Yale Introduction to AI Applications course project. The MVP screens a company using an application form, a pitch deck, or both. It produces a landscape memo with eight facts, evidence references, five weighted investment scores, and a screening verdict. It lists evidence gaps and human-review requirements separately from the verdict.
 
 ## Run the local demo
 
@@ -11,11 +11,21 @@ Set-Location 'C:\Projects\VC-DealScout'
 .\.venv\Scripts\python.exe -B -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true --browser.gatherUsageStats false
 ```
 
-Open [the local app](http://127.0.0.1:8501). **Saved demo** opens Front's existing run and makes no inference requests. Choose **Upload a deck** and click **Run Screening** to run a new screening on a public or synthetic PDF. The app shows pipeline progress, evidence gaps, API usage, and a JSON download. Stop the server with Ctrl+C in the launching terminal.
+Open [the local app](http://127.0.0.1:8501). **Application form** is the default view. Start by entering company information, or open **Upload & Extract**, upload a public or synthetic PDF, and click **Extract deck**. Deck values appear as suggestions and never replace existing entries on upload or re-extraction. Use **Accept All Non-conflicting Suggestions** or resolve each conflict individually. Click **Run Screening** when ready to score. Unconfirmed deck values can be scored provisionally. Editing and confirming values do not call the API. **Saved demo** opens Front's existing run without inference. Stop the server with Ctrl+C in the launching terminal.
 
 This checkout uses standalone Python 3.12 and its existing `.venv`. For a fresh environment, create one with `python -m venv .venv`, then run `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`. The six direct dependencies are PyMuPDF, HTTPX, Pydantic 2, python-dotenv, Streamlit, and pytest.
 
 For live screening, create a local `.env` from `.env.example` if needed, keep `OPENROUTER_MODEL=deepseek/deepseek-v4.1-flash`, and set `OPENROUTER_API_KEY` privately. The local demo requires the existing ignored `results/run-035dc8370832/` directory, including its configuration, rubric, and result JSON. A clean Git checkout does not contain those files. Uploaded PDFs and screening runs are stored in ignored directories under `results/`.
+
+### Optional local OCR
+
+To enable OCR in the normal app environment, install the tested Windows x64 CPU packages after setting up the base environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-ocr.txt
+```
+
+RapidOCR 3.10.0 ships the required models. Use the headless OpenCV package and avoid installing a second OpenCV distribution in that environment. On the original environment the missing wheels were about 77 MB compressed. The existing benchmark installation stays isolated under ignored results. If RapidOCR or its bundled models are unavailable in the app environment, screening still works and records numerical claims for manual review.
 
 ## Project structure
 
@@ -24,6 +34,8 @@ For live screening, create a local `.env` from `.env.example` if needed, keep `O
 | `src/pdf_processor.py` | Render each PDF page in memory and retain embedded text and one-based slide numbers. |
 | `src/llm_client.py` | Load local OpenRouter settings, issue multimodal or text requests, validate strict JSON, and record usage safely. |
 | `src/extractor.py` | Extract company description, sector, market and geography, business model, traction, team, round, and use of funds, with citations for stated facts. |
+| `src/ocr_evidence.py`, `src/evidence_matcher.py` | Run local 144 DPI OCR on cited slides and compare numerical claims with their associated text and layout. |
+| `src/profile_merge.py` | Preserve form and deck values, confirmation history for accepted suggestions, supporting slides, OCR findings, and source conflicts. |
 | `src/verifier.py` | Validate citations, check numerical expressions, and request an advisory review of cited slide images. Preserve findings separately from extraction. |
 | `src/scorer.py` | Prepare eligible claims, preserve review flags, and score each configured criterion from 0 to 5 using text only. |
 | `src/decision.py` | Calculate the weighted total and apply verdict thresholds and overrides in Python. |
@@ -36,7 +48,11 @@ For live screening, create a local `.env` from `.env.example` if needed, keep `O
 
 ## Provisional configuration
 
-The current production pipeline includes the LLM verifier. The architecture ablation compared it with Python-only verification using a saved extraction. Architecture selection is open.
+The form workflow uses a single V3 extraction call at 96 DPI and fixed 144 DPI local OCR. A separate text-only scoring call uses the merged profile. Optional LLM slide review adds one advisory call on request. Form-only screening calls only the scorer. All these calls use reasoning `none`. User-entered values take precedence, and self-reported or user-confirmed values carry their provenance. OCR corroboration is a separate attribute. Ambiguous, insufficient, or unavailable OCR remains a review flag. A reliably associated potential contradiction is kept for review and withheld from scoring pending human confirmation. Each numerical claim is checked on its own cited slides. A difference from its parent fact citation is a separate diagnostic.
+
+The scorer builds a separate evidence record. Advisor counts, registration locations, and product descriptions remain visible even when founding-team experience, founding geography, or monetization is missing. Partial details do not satisfy those requirements by themselves. The deterministic decision rules distinguish missing evidence from a score of zero based on available evidence.
+
+The original PDF-only `run_screening(pdf)` remains available for controlled evaluation. Its settings below also explain the saved demo.
 
 | Stage | Current pipeline setting |
 | --- | --- |
@@ -50,9 +66,9 @@ Each pipeline API stage uses zero retries and disables provider fallback. Provid
 ## Tests and evaluation
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider
+.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider tests
 ```
 
-Tests use synthetic PDFs, mocks, and saved results where available. Complete the multi-deck tuning and architecture comparison before freezing configuration. Keep tuning decks separate from held-out decks, then evaluate the frozen system against Aziz's judgments and the Homework 6 baseline. See [Development log](DEVELOPMENT_LOG.md) for the experiment results, open issues, and evaluation plan.
+Tests use synthetic PDFs, mocked API responses, and saved results where available. They cover form-first and deck-first input, re-extraction, conflict resolution, explicit API actions, numerical evidence review, OCR unavailability, and the legacy PDF path. The first Front, Coinbase, and Uber tuning runs are recorded in the development log. Front is the saved pre-fix baseline. The latest sufficiency rules were checked offline against those saved records. OCR is conservative and may abstain on charts, paraphrases, and incompletely linked evidence. The sufficiency checks rely on explicit wording and may require user clarification. Remaining work includes labeled claim and scoring evaluation, workflow comparison, configuration freeze, held-out evaluation, and the final presentation. See [Development log](DEVELOPMENT_LOG.md) for experiments and next steps.
 
 Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.
