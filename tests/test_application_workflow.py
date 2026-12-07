@@ -240,9 +240,11 @@ def test_streamlit_draft_bulk_accept_and_explicit_actions(monkeypatch, form_firs
              "decision": {"verdict": "pass", "total": 15}}, b"{}", {}, "Acme"
         )
 
-    monkeypatch.setattr(screening_ui, "run_deck_extraction", extract)
-    monkeypatch.setattr(screening_ui, "run_form_screening", score)
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    import app as legacy_ui
+
+    monkeypatch.setattr(legacy_ui, "run_deck_extraction", extract)
+    monkeypatch.setattr(legacy_ui, "run_form_screening", score)
+    app = AppTest.from_string("from app import _application\n_application()").run()
     def button(label):
         return next(item for item in app.button if item.label == label)
 

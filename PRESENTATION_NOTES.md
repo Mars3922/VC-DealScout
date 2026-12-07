@@ -99,11 +99,11 @@ Ask Aziz to grade the original decks independently before seeing model outputs. 
 
 ## 8. Presentation runbook · Replay without inference
 
-Launch the frozen implementation from the existing Windows checkout and virtual environment:
+Launch the final UI from the V6 branch in the existing Windows checkout and virtual environment:
 
 ```powershell
 Set-Location 'C:\Projects\VC-DealScout'
-git rev-parse 'v6-preliminary-freeze^{commit}'
+git switch codex/v6-operational-reliability
 .\.venv\Scripts\python.exe -B -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501 --server.headless true --browser.gatherUsageStats false
 ```
 
@@ -115,7 +115,9 @@ Start-Process 'http://127.0.0.1:8501'
 Set-Clipboard -Value (Resolve-Path 'results\v6-preliminary-tuning-ce8b86751fe2\frontapp\run-1\v5-screen-cd0538ad9435\result.json').Path
 ```
 
-Select **Saved V5 result** in the app. In its file picker, paste the copied path. The historical label also accepts saved V6 results. The memo shows **60/100 Pass** and an **AI-generated preliminary screen** notice. Replay makes no API calls and requires the local ignored JSON. For the workflow tour, select **V5 grouped screening**, enable **V6 preliminary screening**, and show the form and upload controls. The checkbox enables preliminary scoring. The UI uses the shared extraction path, while the frozen deck-only runner explicitly enables V6 extraction retry behavior. Keep live actions out of the presentation replay. [App entry point](app.py) · [Replay and UI](v5_ui.py)
+Select **Saved Results**, then paste the copied file path into the **Screening result JSON** picker. The Front memo shows **60/100 · Pass**, five criterion bars and weights, a plain-language sector override, and a human-review warning. Replay makes no API calls and requires the local ignored JSON.
+
+For the workflow tour, use the default **Screening** tab. **Upload & Extract** is expanded and displays the **32-slide** limit. Walk through **Upload → Review → Screen** and the five evidence groups. Confirmation is optional, and optional LLM review defaults to off under **Advanced settings**. Keep live actions out of the presentation replay. [App entry point](app.py) · [Replay and UI](v5_ui.py)
 
 **Suggested presentation order:** one memo → original text baseline → resolution and verifier experiment → Front churn trace → V5 versus V6 attempt grid → independent grading plan.
 

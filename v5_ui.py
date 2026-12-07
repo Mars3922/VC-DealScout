@@ -1,5 +1,6 @@
 """Streamlit V5 application and read-only memo replay."""
 
+import re
 from uuid import uuid4
 
 import streamlit as st
@@ -28,53 +29,94 @@ def _label(name):
 
 
 def _show_error(error):
-    st.error(str(error) if isinstance(error, OpenRouterError) else "Could not complete this V5 action. Check the input or saved record.")
+    st.error(str(error) if isinstance(error, OpenRouterError) else "Could not complete this action. Check the input or saved record.")
+
+
+def _memo_company(profile):
+    name = (profile.get("original_form") or {}).get("company_name")
+    if name and name.strip():
+        return name.strip()
+    extracted = (profile.get("original_extraction") or {}).get("extracted") or {}
+    return (extracted.get("company_name") or {}).get("value") or "Screening memo"
+
+
+def _score_summary(scoring, weights):
+    with st.container(gap=None):
+        label_col, bar_col, score_col, weight_col = st.columns([2, 3, 1, 1], gap="small")
+        label_col.caption("Criterion")
+        score_col.caption("Score")
+        weight_col.caption("Weight")
+        for group, label in CRITERIA.items():
+            label_col, bar_col, score_col, weight_col = st.columns(
+                [2, 3, 1, 1], gap="small", vertical_alignment="center"
+            )
+            label_col.text(label)
+            score = scoring["scores"].get(group)
+            if score is not None:
+                bar_col.progress(score["score"] / 5)
+                score_col.text(f"{score['score']}/5")
+            else:
+                score_col.text("Withheld")
+            weight_col.text(f"{weights[group]}%")
 
 
 def render_v5_memo(record):
     decision = record["decision"]
-    st.header("Screening memo")
-    if record.get("screening_mode") == "preliminary":
-        st.info("AI-generated preliminary screen. A human investor should review the evidence and decision.")
-    review = record.get("human_review_required", False)
+    scoring = record.get("scoring")
+    preliminary = record.get("screening_mode") == "preliminary"
+    company = _memo_company(record["profile"])
+    with st.container(border=True, gap="small"):
+        company_col, outcome_col = st.columns([3, 2], vertical_alignment="center")
+        if company != "Screening memo":
+            company_col.caption("Screening memo")
+        with company_col:
+            st.header(re.sub(r"([\\`*_{}\[\]<>#|!])", r"\\\1", company))
+        if decision is None:
+            outcome_col.subheader("No recommendation")
+        else:
+            outcome_col.caption("Score and recommendation")
+            outcome_col.subheader(f"{_total(decision['total'])}/100 · {_label(decision['verdict'])}")
+        if decision is None:
+            st.warning("Incomplete screening · Human review required")
+        elif preliminary or record.get("human_review_required"):
+            st.warning("Human review required. This AI-generated preliminary assessment may rely on unverified evidence.")
+        if scoring:
+            _score_summary(scoring, record["weights"])
+
     if decision is None:
-        st.warning("Incomplete screening · Human review required")
-        st.text("No final verdict is available. Only criteria that passed validation are shown.")
+        st.caption("Only criteria that passed validation are available.")
         with st.expander("Preserved evidence and verification"):
             st.json({"profile": record["profile"], "verification": record.get("verification")})
-    else:
-        st.subheader(f"{_total(decision['total'])}/100 · {_label(decision['verdict'])}")
-        if review:
-            st.warning("Provisional screening · Human review required")
-        else:
-            st.caption("Complete screening · Validation passed")
+
     decision = decision or {}
     for reason in decision.get("override_reasons", ()):
-        st.text(reason)
+        if reason.startswith("Sector fit scored") and scoring:
+            sector = scoring["scores"]["sector_fit"]["score"]
+            st.caption(f"Sector fit scored {sector}/5. The rubric requires a Pass when sector fit is 0 or 1, regardless of the total score.")
+        else:
+            st.caption(reason)
     if decision.get("review_flags"):
         with st.expander("Review flags"):
             for flag in decision["review_flags"]:
                 st.text(flag)
     if decision.get("missing_information"):
-        st.caption("Missing information is reported separately from the verdict.")
-    scoring = record.get("scoring")
+        with st.expander("Missing information"):
+            for gap in decision["missing_information"]:
+                st.text(gap)
     if not scoring:
         _render_v5_performance(record)
         return
     evidence = scoring["evidence"]["eligible"]
     verification = record.get("verification") or {}
     if verification.get("advisory_error"):
-        st.warning(verification["advisory_error"])
+        st.caption(verification["advisory_error"])
     slots = record["profile"]["slots"]
     for group, label in CRITERIA.items():
         score = scoring["scores"].get(group)
         if score is None:
-            st.caption(f"{label} · Score withheld")
             continue
-        with st.expander(f"{label} · {score['score']}/5 · {record['weights'][group]}% weight"):
+        with st.expander(f"{label} · Rationale and evidence"):
             st.caption(f"Evidence coverage · {_label(score['coverage'])}")
-            if score.get("validation_status") == "provisional":
-                st.caption("Provisional criterion · Original wording quarantined")
             st.text(score["rationale"])
             for key in score["evidence_ids"]:
                 item = evidence[key]
@@ -95,9 +137,6 @@ def render_v5_memo(record):
                     st.text(f"{observation['method'].upper()} · {_label(observation['outcome'])}: {observation['reason']}")
                 if item["basis"] == "inferred":
                     st.caption("Inference assessment · " + _label(finding.get("reasoning_assessment", "not_assessed")))
-            for gap in decision.get("missing_information", ()):
-                if gap == group or gap.startswith(group + "."):
-                    st.text("Missing · " + gap)
             for slot in slots:
                 if slot["group"] == group:
                     for item in slot["deck"]:
@@ -115,18 +154,20 @@ def render_v5_memo(record):
 
 
 def _render_v5_performance(record):
-    for stage in record["stages"]:
-        metrics = stage.get("metrics") or {}
-        st.text(f"{_label(stage['stage'])} · {stage['duration_seconds']:.2f}s"
-                + (f" · {metrics.get('input_tokens')} input / {metrics.get('output_tokens')} output tokens"
-                   f" · {metrics.get('reasoning_tokens')} reasoning tokens · Cost {metrics.get('cost')}" if metrics else ""))
     total_cost = record["total_api_cost"]
     st.caption(f"Processing time {record['elapsed_seconds']:.2f}s · API cost "
                + (f"${total_cost:.8f}" if total_cost is not None else "unavailable"))
+    with st.expander("Processing details"):
+        for stage in record["stages"]:
+            metrics = stage.get("metrics") or {}
+            st.text(f"{_label(stage['stage'])} · {stage['duration_seconds']:.2f}s"
+                    + (f" · {metrics.get('input_tokens')} input / {metrics.get('output_tokens')} output tokens"
+                       f" · {metrics.get('reasoning_tokens')} reasoning tokens · Cost {metrics.get('cost')}" if metrics else ""))
 
 
 def render_v5_replay():
-    upload = st.file_uploader("Saved V5 result", type=["json"], key="v5-replay-file")
+    st.caption("Open a previously downloaded screening result. Replay makes no API calls.")
+    upload = st.file_uploader("Screening result JSON", type=["json"], key="v5-replay-file")
     if upload:
         try:
             render_v5_memo(load_v5_record(upload.getvalue()))
@@ -150,45 +191,87 @@ def _choose(profile, actions, new):
     _invalidate()
 
 
+def _manual_fields(group):
+    primary = _MAIN_FIELDS[group]
+    for slot in (*primary, *sorted(GROUP_SLOTS[group] - set(primary))):
+        st.text_area(_label(slot), key=f"v5_form_{group}_{slot}", on_change=_invalidate)
+
+
+def _review_item(candidate, slot, profile, actions):
+    key = candidate.identity.evidence_id
+    form_id = slot.form.evidence_id if slot.form else None
+    refs = set(candidate.identity.source.slide_numbers)
+    if candidate.identity.numerical_source:
+        refs.update(candidate.identity.numerical_source.slide_numbers)
+    basis = "Inferred" if candidate.item.basis == "inferred" else "Deck statement"
+    statuses = [f"{item.method.upper()} {_label(item.outcome).lower()}" for item in candidate.review.findings]
+    if not statuses:
+        statuses = ["Verification not recorded"]
+    if candidate.confirmed:
+        statuses.append("Human-confirmed")
+    if candidate.conflict and not candidate.action:
+        statuses.append("Conflicts with manual entry")
+    content, controls = st.columns([4, 1.5], gap="small", vertical_alignment="center")
+    with content:
+        st.text(candidate.item.statement)
+        st.caption(" · ".join((basis, "Slides " + ", ".join(map(str, sorted(refs))), *statuses)))
+        if candidate.held_reason:
+            st.caption(candidate.held_reason)
+    with controls:
+        if candidate.conflict:
+            if st.button("Keep manual value", key=f"v5_keep_{key}", disabled=bool(candidate.action)):
+                _choose(profile, actions, (EvidenceAction("keep_form", key, form_id),))
+                st.rerun()
+            if candidate.item.basis == "explicit" and candidate.review.eligible:
+                if st.button("Use deck value", key=f"v5_use_{key}", disabled=candidate.confirmed):
+                    _choose(profile, actions, (EvidenceAction("use_deck", key, form_id),))
+                    st.rerun()
+        elif candidate.eligible and not candidate.confirmed:
+            if st.button("Confirm evidence", key=f"v5_confirm_{key}"):
+                _choose(profile, actions, (EvidenceAction("confirm", key, form_id),))
+                st.rerun()
+
+
 def render_v5_application(results_dir):
     config = PipelineConfig(results_dir=results_dir)
     state = st.session_state
     actions = state.setdefault("v5_actions", {})
-    preliminary = st.checkbox("V6 preliminary screening", key="v6_preliminary", on_change=_invalidate,
-                             help="Use warning-based scoring. Deck claims may be unverified and require human review.")
-    mode = {"preliminary": True} if preliminary else {}
-    with st.expander("Upload & Extract"):
+    st.caption("Upload → Review → Screen · You can also enter evidence manually.")
+    with st.expander("Upload & Extract", expanded=True):
         uploaded = st.file_uploader("Pitch deck PDF", type=["pdf"], key="v5_pdf")
-        advisory = st.checkbox("Optional LLM slide review", key="v5_advisory")
-        if st.button("Extract deck", key="v5_extract", disabled=uploaded is None):
-            progress = st.progress(0, text="Reading PDF")
-            try:
-                pdf = _stage_pdf(uploaded.getvalue(), results_dir)
-                state["v5_deck"] = extract_v5_application_deck(pdf, config, advisory=advisory,
-                                                                progress=progress.progress)
-                actions.clear()
-                _invalidate()
-            except (OpenRouterError, ValueError, OSError) as error:
-                _show_error(error)
-            finally:
-                progress.empty()
+        st.caption("Maximum 32 slides per deck.")
+        extract = st.button("Extract deck", key="v5_extract", disabled=uploaded is None)
+    with st.expander("Advanced settings"):
+        advisory = st.checkbox("Optional LLM slide review", value=False, key="v5_advisory",
+                               help="Adds a separate API call during deck extraction.")
+    if extract:
+        progress = st.progress(0, text="Reading PDF")
+        try:
+            pdf = _stage_pdf(uploaded.getvalue(), results_dir)
+            state["v5_deck"] = extract_v5_application_deck(pdf, config, advisory=advisory,
+                                                            progress=progress.progress)
+            actions.clear()
+            _invalidate()
+        except (OpenRouterError, ValueError, OSError) as error:
+            _show_error(error)
+        finally:
+            progress.empty()
+
     deck = state.get("v5_deck")
     if deck:
-        st.caption(f"Active deck evidence · {deck.extraction.slide_count} slides")
-        if st.button("Remove deck evidence", key="v5_remove"):
+        info, remove = st.columns([3, 1], vertical_alignment="center")
+        info.caption(f"Active deck evidence · {deck.extraction.slide_count} slides")
+        if remove.button("Remove deck evidence", key="v5_remove"):
             state.pop("v5_deck", None)
             actions.clear()
             _invalidate()
             st.rerun()
     name = st.text_input("Company name", key="v5_company", on_change=_invalidate)
-    entries = []
-    for group, title in CRITERIA.items():
-        with st.expander(title):
-            primary = _MAIN_FIELDS[group]
-            for slot in (*primary, *sorted(GROUP_SLOTS[group] - set(primary))):
-                value = st.text_area(_label(slot), key=f"v5_form_{group}_{slot}", on_change=_invalidate)
-                if value.strip():
-                    entries.append(GroupedFormItem(group=group, slot=slot, value=value))
+    entries = [
+        GroupedFormItem(group=group, slot=slot, value=value)
+        for group, slots in GROUP_SLOTS.items() for slot in sorted(slots)
+        if (value := state.get(f"v5_form_{group}_{slot}", "")).strip()
+    ]
     if "v5_form_id" not in state:
         state["v5_form_id"] = "form-" + uuid4().hex
     form = GroupedApplicationForm(source_record_id=state["v5_form_id"], company_name=name, items=entries)
@@ -196,44 +279,31 @@ def render_v5_application(results_dir):
                                     actions=tuple(actions.values()))
     if deck:
         st.subheader("Review deck evidence")
+        st.caption("Confirmation is optional. You can screen with unconfirmed evidence.")
         bulk = bulk_grouped_confirmations(profile)
         if st.button("Confirm non-conflicting stated evidence", key="v5_bulk", disabled=not bulk):
             _choose(profile, actions, bulk)
             st.rerun()
-        for slot in profile.slots:
-            if not slot.deck:
-                continue
-            with st.expander(f"{CRITERIA[slot.group]} · {_label(slot.slot)}"):
-                if slot.form:
-                    st.text("Self-reported: " + slot.form.value)
-                for candidate in slot.deck:
-                    key = candidate.identity.evidence_id
-                    form_id = slot.form.evidence_id if slot.form else None
-                    st.text(("Inferred: " if candidate.item.basis == "inferred" else "Stated: ")
-                            + candidate.item.statement)
-                    st.caption("Slides " + ", ".join(map(str, candidate.identity.source.slide_numbers)))
-                    if candidate.item.basis == "inferred":
-                        st.text(candidate.item.rationale)
-                    if candidate.confirmed:
-                        st.caption("Human-confirmed")
-                    if candidate.conflict:
-                        st.caption("Form and deck differ")
-                        if st.button("Keep form value", key=f"v5_keep_{key}", disabled=bool(candidate.action)):
-                            _choose(profile, actions, (EvidenceAction("keep_form", key, form_id),))
-                            st.rerun()
-                        if candidate.item.basis == "explicit" and candidate.review.eligible:
-                            if st.button("Use stated deck value", key=f"v5_use_{key}", disabled=candidate.confirmed):
-                                _choose(profile, actions, (EvidenceAction("use_deck", key, form_id),))
-                                st.rerun()
-                    elif candidate.eligible and not candidate.confirmed:
-                        if st.button("Confirm evidence", key=f"v5_confirm_{key}"):
-                            _choose(profile, actions, (EvidenceAction("confirm", key, form_id),))
-                            st.rerun()
-    if st.button("Run V5 screening", type="primary", disabled=not any(s.form_selected or s.deck for s in profile.slots)):
+
+    for group, title in CRITERIA.items():
+        deck_slots = [slot for slot in profile.slots if slot.group == group and slot.deck]
+        label = f"{title} · {sum(len(slot.deck) for slot in deck_slots)} deck items" if deck_slots else title
+        with st.expander(label):
+            if deck_slots:
+                with st.popover("Add or edit manual evidence"):
+                    _manual_fields(group)
+                with st.container(gap="small"):
+                    for slot in deck_slots:
+                        for candidate in slot.deck:
+                            _review_item(candidate, slot, profile, actions)
+            else:
+                _manual_fields(group)
+
+    if st.button("Run screening", type="primary", disabled=not any(s.form_selected or s.deck for s in profile.slots)):
         _invalidate()
         bar = st.progress(0, text="Preparing merged evidence")
         try:
-            result = run_v5_screening(form, deck, config, actions=tuple(actions.values()), progress=bar.progress, **mode)
+            result = run_v5_screening(form, deck, config, actions=tuple(actions.values()), progress=bar.progress, preliminary=True)
             state["v5_result"] = (result.run_dir / "result.json").read_bytes()
         except (OpenRouterError, ValueError, OSError) as error:
             _show_error(error)
@@ -241,4 +311,4 @@ def render_v5_application(results_dir):
             bar.empty()
     if result_bytes := state.get("v5_result"):
         render_v5_memo(load_v5_record(result_bytes))
-        st.download_button("Download V5 result", result_bytes, "dealscout-v5.json", "application/json")
+        st.download_button("Download result", result_bytes, "dealscout-result.json", "application/json")

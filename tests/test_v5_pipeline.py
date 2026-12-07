@@ -148,7 +148,7 @@ def test_v5_batch_gate_and_configuration():
 
 
 @pytest.mark.parametrize("bad_response", [False, True])
-def test_streamlit_v5_form_screen(local_environment, monkeypatch, bad_response):
+def test_streamlit_preliminary_form_screen(local_environment, monkeypatch, bad_response):
     from pathlib import Path
 
     from streamlit.testing.v1 import AppTest
@@ -158,21 +158,34 @@ def test_streamlit_v5_form_screen(local_environment, monkeypatch, bad_response):
     calls = []
 
     def screen(form, deck, _ui_config, **kwargs):
+        assert kwargs["preliminary"] is True
         return run_v5_screening(form, deck, config, transport=api(calls, sector_score=6 if bad_response else None),
                                 **kwargs)
 
     monkeypatch.setattr(v5_ui, "run_v5_screening", screen)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
-    app.radio[0].set_value("V5 grouped screening").run()
+    assert [tab.label for tab in app.tabs] == ["Screening", "Saved Results"]
+    assert not app.radio
+    assert app.title[0].value == "VC DealScout"
+    assert app.caption[0].value == "AI-powered venture capital screening"
+    assert any(item.value == "Maximum 32 slides per deck." for item in app.caption)
+    assert any("Drafted with assistance from Codex (OpenAI)" in item.value for item in app.caption)
+    assert all("preliminary screening" not in item.label for item in app.checkbox)
+    assert {group for group in ("Sector fit", "Stage and round", "Traction", "Team", "Market focus")} <= {
+        expander.label for expander in app.expander
+    }
     app.text_area(key="v5_form_sector_fit_sector").set_value("An enterprise fintech product").run()
-    next(button for button in app.button if button.label == "Run V5 screening").click().run()
+    next(button for button in app.button if button.label == "Run screening").click().run()
     assert not app.exception and calls == ["GroupedScoreResponse"]
     if bad_response:
         assert any("Incomplete screening" in warning.value for warning in app.warning)
-        assert not app.subheader
+        assert any(item.value == "No recommendation" for item in app.subheader)
         assert any(expander.label == "Preserved evidence and verification" for expander in app.expander)
         return
     assert any("25/100" in heading.value for heading in app.subheader)
+    assert len(app.warning) == 1
+    assert "AI-generated preliminary assessment" in app.warning[0].value
+    assert "Human review required" in app.warning[0].value
     assert any("Self-reported form" in item.value for item in app.text)
     assert any("OCR corroboration" in caption.value for caption in app.caption)
 
@@ -272,3 +285,38 @@ def test_scoring_failure_preserves_verified_evidence_and_audit(local_environment
         assert any(issue["code"] == "json_invalid" for issue in record["failure"]["issues"])
     if defect == "truncated":
         assert audit["metrics"]["native_finish_reason"] == "MAX_TOKENS"
+
+
+def test_grouped_review_keeps_manual_entry_and_confirmations(local_environment, monkeypatch):
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+    import v5_ui
+
+    pdf, config = local_environment
+    deck = extract_v5_application_deck(pdf, config, transport=api([]))
+    monkeypatch.setattr(v5_ui, "_stage_pdf", lambda *_: pdf)
+
+    def extract(path, _config, *, advisory, progress):
+        assert path == pdf and not advisory
+        return deck
+
+    monkeypatch.setattr(v5_ui, "extract_v5_application_deck", extract)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    app.file_uploader(key="v5_pdf").upload("synthetic.pdf", b"test", "application/pdf").run()
+    app.button(key="v5_extract").click().run()
+    assert not app.exception
+    assert any("Confirmation is optional" in item.value for item in app.caption)
+    criteria = [item for item in app.expander if "deck items" in item.label]
+    assert any(item.label.startswith("Sector fit") for item in criteria)
+    traction = next(item for item in criteria if item.label.startswith("Traction"))
+    assert any("Slides" in item.value and "OCR" in item.value for item in traction.caption)
+    assert any(item.label == "Confirm evidence" for item in traction.button)
+    next(item for item in traction.button if item.label == "Confirm evidence").click().run()
+    assert any("Human-confirmed" in item.value for item in app.caption)
+    app.button(key="v5_bulk").click().run()
+    assert not app.exception
+    app.text_area(key="v5_form_sector_fit_sector").set_value("Self-reported fintech product").run()
+    assert not app.exception
+    assert app.text_area(key="v5_form_sector_fit_sector").value == "Self-reported fintech product"
+    assert next(item for item in app.button if item.label == "Run screening").disabled is False

@@ -154,27 +154,28 @@ def _application() -> None:
         render_memo(record)
 
 
+def _saved_demo() -> None:
+    """Render the original local demo for reproducibility."""
+    st.info("Demo mode · Saved Front screening. No API calls are made.")
+    try:
+        record = load_record(DEMO_RECORD)
+    except (OSError, ValueError):
+        st.error("The saved Front demo record could not be opened.")
+        return
+    render_memo(record)
+
+
 def main() -> None:
     st.set_page_config(page_title="VC DealScout", layout="wide")
     st.html((ROOT / "screening_ui.css").read_text(encoding="utf-8"))
     st.title("VC DealScout")
-    st.caption("Investment screening · Pitch deck review")
-    mode = st.radio("Screening mode", ("Application form", "V5 grouped screening", "Saved demo", "Saved V5 result"), horizontal=True)
+    st.caption("AI-powered venture capital screening")
 
-    if mode == "Saved demo":
-        st.info("Demo mode · Saved Front screening. No API calls are made.")
-        try:
-            record = load_record(DEMO_RECORD)
-        except (OSError, ValueError):
-            st.error("The saved Front demo record could not be opened.")
-            return
-        render_memo(record)
-    elif mode == "V5 grouped screening":
+    screening, saved = st.tabs(["Screening", "Saved Results"])
+    with screening:
         render_v5_application(ROOT / "results")
-    elif mode == "Saved V5 result":
+    with saved:
         render_v5_replay()
-    else:
-        _application()
     st.caption("Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.")
 
 
