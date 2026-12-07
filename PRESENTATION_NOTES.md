@@ -1,0 +1,114 @@
+# VC DealScout final presentation notes
+
+**Last updated December 6, 2026.** Lead with the screening workflow, show a concrete failure, explain what changed, and close with the evaluation plan. Use the [project journal](PROJECT_JOURNAL.md) for detailed chronology.
+
+## 1. A screening memo that shows its work
+
+**Key message.** Eight extracted facts and five weighted scores lead to an auditable one-page memo. Enter information, upload a deck, or use both. The form stays primary and the memo shows the provenance of each input.
+
+**Why it matters.** A reviewer can see why an override changed the verdict and which evidence needs attention before acting on it.
+
+**Evidence.** The local Edge upload returned HTTP 204. Browser tests with mocked model outputs confirmed that 2% annual churn entered in the form survived a conflicting 12% deck claim and bulk acceptance. Individual resolution kept both values auditable, and confirmation survived re-extraction. The separate user-reported live form-only example was 84/100 Advance. [Functional report](results/functional-gridledger/functional-testing-report.md) · [Conflict screenshot](results/functional-gridledger/02-form-first-conflict.png) · [Memo screenshot](results/functional-gridledger/04-deck-first-confirmed.png)
+
+**Demo.** Use the saved demo or screenshots for a predictable walkthrough. Show the two churn values, then show the source labels, evidence status and verdict in the memo.
+
+**Caveat.** The workflow checks use mocked extraction and scoring. They establish app behavior. Self-reported and user-confirmed details carry provenance but lack independent verification.
+
+## 2. Structured output still needs a numerical evidence check
+
+**Key message.** Front's approximately 3% churn became negative 3%. The second LLM quoted the source correctly yet endorsed the wrong sign. The revised offline replay flagged the potential contradiction and withheld it from scoring.
+
+**Why it matters.** The same digit can imply the opposite investment conclusion. A valid schema, slide number, confident OCR read, or plausible explanation cannot establish metric meaning.
+
+**Evidence.** At 144 DPI automatic OCR matching corroborated 17/23 prepared positives and falsely confirmed 0/54 negative controls. At 200 DPI the approximation became a minus sign at 0.9986 OCR confidence. In live tuning, OCR corroborated 6/22 Front, 0/4 Coinbase and 0/10 Uber claims. [Verification record](results/front-exp5-verification.json) · [OCR benchmark](results/ocr-benchmark/automatic-144-report.md) · [Tuning summary](evaluation/EXPERIMENT_SUMMARY.md)
+
+**Visual.** Crop slide 9 and place the source expression beside the extracted expression and review flag. Show benchmark corroboration alongside abstentions, with separate denominators for reference claims and negatives.
+
+**Caveat.** The offline benchmark used prepared claim components. Its coverage and false-confirmation result should not be extrapolated to model-generated claims or held-out data. The saved live Front score predates the replay fix.
+
+## 3. Architecture ablation revealed a trade-off
+
+**Key message.** On the same Front extraction, full LLM verification withheld valid evidence while deterministic-only checks kept more evidence and admitted an erroneous claim. The current form workflow uses local OCR and makes LLM review advisory.
+
+**Why it matters.** Reducing a model call can reduce time and cost, while also changing what needs human inspection. A higher investment score does not establish stronger evidence.
+
+**Evidence.** Full verification retained five fields, 20/100 Pass, 294.75 s and $0.004346598 measured. Deterministic-only kept eight provisional fields and gave 65/100 Pass. Its new scoring call was measured at 2.74 s and $0.000316281. Its 111.01 s and $0.001507833 end-to-end values are estimates using saved extraction. [Ablation record](results/front-verifier-ablation.json) · [Pipeline](src/pipeline.py)
+
+**Visual.** Two rows showing retained fields, known error, verdict, cost, and time. Label estimates directly and use the same source deck on both rows.
+
+**Caveat.** One deck and no independent accuracy winner. Both outcomes were provisional.
+
+## 4. Show what a controlled experiment can and cannot say
+
+**Key message.** The clean and altered Coinbase decks both received Pass. The added instruction did not obtain the requested 100/100 Advance, but scores and wording changed.
+
+**Why it matters.** A result can show no direct compliance in the observed run without establishing security or even ruling out partial influence.
+
+**Evidence.** Clean 17/100, modified 37/100. Sector fit moved from 1 to 5. Neither cited the injected slide, and a prior clean run scored sector fit 3. [Injection report](results/evaluation-5c23d0d24a0e/prompt-injection-report.md)
+
+**Visual.** Optional paired comparison with a simple note that both verdicts stayed Pass. If time is short, keep it as backup.
+
+**Caveat.** One pair, an extra slide and no benign appended-slide control. Keep this separate from held-out evaluation.
+
+## 5. End with a fair comparison and explicit success criteria
+
+**Key message.** Compare the system with Aziz's independent judgments and the original Homework 6 scoring code on the same decks, then report repeatability and human-review burden.
+
+**Why it matters.** A handful of verdicts can conceal fact, citation, or score disagreements. Accuracy needs human labels and clear denominators.
+
+**Evidence.** The original Homework 6 page and runner matched on Kassa 94 Advance and Lumina 17 Pass. Image-only tuning decks scored zero with embedded-only input. With disclosed OCR preprocessing, Front, Coinbase and Uber scored 25, 25 and 30, all Pass. The proposal targets 36/40 correct facts, 20/25 criterion scores within one point, 4/5 verdicts matching, and zero unsupported claims among audited outputs. [Evaluation guide](evaluation/README.md) · [Baseline results](results/homework6-baseline/ocr-summary.json) · [Original proposal](Final_Project_Proposal_SijieMa.docx)
+
+**Visual.** Reserve a compact results table for the held-out metrics, failed runs, and variance. Until data exist, label the rows as targets and show the evaluation method instead.
+
+**Caveat.** Baseline tuning scores are not accuracy measurements. Reviewer flags are a workload proxy, the human reference is one investor, and five decks give coarse verdict estimates. No held-out results are available in the reviewed records.
+
+## Optional architecture update · V5 grouped evidence
+
+**Key message.** Organize evidence by scoring criterion and distinguish stated, inferred and missing information. An inference links directly to its explicit premises, slide citations and a short rationale.
+
+**Why it matters.** Reviewers can see which claims support a criterion, why a conclusion was inferred, and what remains unknown. Missing information remains visible under the planned V5 policy. It will no longer cap Advance independently, while Sector Fit 0 or 1 still forces Pass.
+
+**Evidence.** Phase 1 added the grouped schema and extraction entry point. Mocked and offline checks exercised invalid premise links, missing gaps, independent numeric citations and record-scoped IDs. [V5 migration plan](V5_MIGRATION_PLAN.md) · [Phase 1 tests](tests/test_grouped_extraction.py)
+
+**Visual.** Show one criterion with three rows: a cited explicit premise, a clearly labeled linked inference and a missing slot. Mark it as a prototype data example.
+
+**Caveat.** Phase 1 validates structure, without establishing that a conclusion follows from the real slide. The running app and V5 scoring integration remain unchanged at this checkpoint. Market Focus is still provisional.
+
+### V5 Phase 2 demonstration candidate
+
+**Key message.** A contradicted numerical item now withholds only that item and the inference that depends on it. Independently usable evidence still reaches the eligible view.
+
+**Why it matters.** This directly addresses the earlier verifier's tendency to drop an entire field and keeps a cited inference separate from human confirmation.
+
+**Evidence and visual.** Use the offline fixture: OCR reads transaction volume of $6M where extraction claims $5M, withholding the claim and its dependent inference while preserving a separate pilot item. Show the three rows and their links. The same suite exercises explicit form confirmation and prevents an inferred deck value from replacing a form value. Eleven new tests passed, and the full offline suite passed 135. [Phase 2 tests](tests/test_grouped_verification_merge.py)
+
+**Caveat.** This is a fixture demonstration. Phase 2 has no new live results. The running app remains on V3, and the scoring engine has yet to consume the grouped output.
+
+### V5 scoring policy demonstration
+
+**Key message.** For V5, missing evidence lowers its criterion score and stays visible. It no longer independently caps the verdict. Sector Fit 0–1 still forces Pass. The new scorer points to evidence IDs and explicitly labels any inference it uses.
+
+**Why it matters.** The viewer can distinguish a rubric override from an evidence gap and see which policy decided the outcome.
+
+**Evidence and visual.** Show two mocked decision cases side-by-side. An 85/100 screen with missing Market Focus advances under V5 and is capped at Ask for more under V3. A separate 80/100 case with Sector Fit 1 remains Pass under V5. Highlight the missing evidence marker and override reason. [V5 rubric](config/investment_criteria_v5.toml) · [Offline scoring tests](tests/test_grouped_scoring.py)
+
+**Caveat.** These are deterministic policy fixtures with mocked scores. The cumulative-only ceiling and Market Focus anchors are provisional, model judgment still needs tuning, and the running app has not switched to V5.
+
+### Integrated V5 local preview
+
+**Key message.** The same five-group memo can start from a deck, the form, or both. Item provenance, human confirmation, reviewer flags, and verdict policy remain visible together.
+
+**Why it matters.** The demo can show the reviewer resolving one item while the archived extraction stays unchanged. The extraction and scoring actions are explicit.
+
+**Evidence and demo.** Show a saved V5 report and expand one criterion to see evidence, citations and missing information. The mocked local integration suite covered all four workflows and V5 replay. The evaluator maps back to the original eight-fact standard and adds item and inference grading. [Integration tests](tests/test_v5_pipeline.py) · [Evaluation guide](evaluation/README.md)
+
+**Caveat.** Report the 166 offline tests as integration evidence. Live V5 scoring and held-out accuracy are still pending. Label provisional policy settings explicitly.
+
+## Update before presentation
+
+- Add V5 only after approval and implementation. Show the rubric change that materially affects a case, with an example and a source.
+- Add tuning observations only with denominators and clear evidence labels. Mark estimates and offline replays wherever they appear.
+- After freeze, include the approved configuration, baseline preprocessing and aggregation rule. After held-out evaluation, replace the targets-only visual with measured results and limitations.
+- Keep only the strongest points in the main narrative. A useful backup is the Front V2 144-to-96 DPI trade-off or the reasoning run that exhausted the output budget. [Extraction review](results/front-extraction-review.md)
+
+Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.

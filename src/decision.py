@@ -48,8 +48,9 @@ def calculate_decision(
         for score in scores.values()
     ):
         raise ValueError("Provide an in-range integer score for every configured criterion.")
-    missing_rule = rubric["verdict_overrides"]["missing_information"]
-    if any(scores.get(name) != missing_rule["criterion_score"] for name in missing_criteria):
+    missing_rule = rubric["verdict_overrides"].get("missing_information")
+    missing_score = missing_rule["criterion_score"] if missing_rule else scoring.get("missing_score", 0)
+    if any(scores.get(name) != missing_score for name in missing_criteria):
         raise ValueError("A missing criterion must have the configured missing-evidence score.")
     weighted = sum(scores[name] * item["weight_percent"] for name, item in criteria.items())
     total = Fraction(weighted * scoring["total_maximum"], 100 * scoring["maximum"])
@@ -64,14 +65,14 @@ def calculate_decision(
     reasons = []
     overrides = rubric["verdict_overrides"]
     missing = tuple(dict.fromkeys(
-        (missing_facts if "facts" in missing_rule["applies_to"] else ())
-        + (missing_criteria if "criteria" in missing_rule["applies_to"] else ())
+        (missing_facts if not missing_rule or "facts" in missing_rule["applies_to"] else ())
+        + (missing_criteria if not missing_rule or "criteria" in missing_rule["applies_to"] else ())
     ))
     sector = overrides["sector_fit"]
     if scores["sector_fit"] <= sector["maximum_score"]:
         verdict = sector["verdict"]
         reasons.append(f"Sector fit scored {scores['sector_fit']} (override threshold: {sector['maximum_score']}).")
-    elif verdict == "advance" and missing:
+    elif missing_rule and verdict == "advance" and missing:
         verdict = missing_rule["maximum_verdict"]
         reasons.append("Required information is missing: " + ", ".join(missing) + ".")
     return Decision(

@@ -8,6 +8,7 @@ from screening_ui import FACTS, load_record, profile_source, render_memo, run_de
 from src.llm_client import OpenRouterError
 from src.profile_merge import accept_suggestions, merge_profile
 from src.schemas import ApplicationForm, ConflictResolution
+from v5_ui import render_v5_application, render_v5_replay
 
 ROOT = Path(__file__).resolve().parent
 DEMO_RECORD = ROOT / "results/run-035dc8370832/result.json"
@@ -158,7 +159,7 @@ def main() -> None:
     st.html((ROOT / "screening_ui.css").read_text(encoding="utf-8"))
     st.title("VC DealScout")
     st.caption("Investment screening · Pitch deck review")
-    mode = st.radio("Screening mode", ("Application form", "Saved demo"), horizontal=True)
+    mode = st.radio("Screening mode", ("Application form", "V5 grouped screening", "Saved demo", "Saved V5 result"), horizontal=True)
 
     if mode == "Saved demo":
         st.info("Demo mode · Saved Front screening. No API calls are made.")
@@ -168,6 +169,10 @@ def main() -> None:
             st.error("The saved Front demo record could not be opened.")
             return
         render_memo(record)
+    elif mode == "V5 grouped screening":
+        render_v5_application(ROOT / "results")
+    elif mode == "Saved V5 result":
+        render_v5_replay()
     else:
         _application()
     st.caption("Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.")

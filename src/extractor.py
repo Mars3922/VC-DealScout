@@ -1,9 +1,12 @@
-"""Extract the eight pitch-deck facts and their slide citations."""
+"""Extract versioned pitch-deck evidence and its slide citations."""
 
 from dataclasses import dataclass
 from json import dumps
 from pathlib import Path
 import re
+from uuid import uuid4
+
+from .grouped_evidence import EvidenceIdentity, ExplicitDeckItem, GroupedDeckExtraction, build_evidence_index
 
 from .llm_client import OpenRouterClient, RequestMetrics
 from .pdf_processor import process_pdf
@@ -11,6 +14,7 @@ from .schemas import DeckFacts, NumericalClaimDiagnostic, StructuredDeckExtracti
 
 _PROMPT_PATH = Path(__file__).resolve().parents[1] / "prompts" / "extraction.txt"
 _V3_PROMPT = _PROMPT_PATH.with_name("extraction_v3.txt")
+_GROUPED_PROMPT = _PROMPT_PATH.with_name("extraction_grouped_v1.txt")
 _DEEPSEEK_FLASH = "deepseek/deepseek-v4.1-flash"
 _DEEPSEEK_CONTEXT_LIMIT = 1_048_576
 _DEEPSEEK_OUTPUT_LIMIT = 384_000
@@ -35,6 +39,31 @@ class StructuredExtractionResult:
     slide_count: int
     estimated_request_bytes: int
     claim_diagnostics: tuple[NumericalClaimDiagnostic, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class GroupedExtractionResult:
+    extracted: GroupedDeckExtraction
+    source_record_id: str
+    evidence_index: dict[str, EvidenceIdentity]
+    metrics: RequestMetrics
+    slide_count: int
+    estimated_request_bytes: int
+    schema_version: str = "grouped-v1"
+
+
+def extract_grouped_deck(
+    path: str | Path, client: OpenRouterClient, *, source_record_id: str | None = None,
+) -> GroupedExtractionResult:
+    """Extract grouped evidence in one call with the existing application settings."""
+    record_id = uuid4().hex if source_record_id is None else source_record_id.strip()
+    if not record_id:
+        raise ValueError("A source record identifier cannot be empty.")
+    result, count, size = _extract(
+        path, client, GroupedDeckExtraction, _GROUPED_PROMPT, 96, 20 * 1024 * 1024, 32, 16_384, "none",
+    )
+    return GroupedExtractionResult(result.content, record_id, build_evidence_index(result.content, record_id),
+                                   result.metrics, count, size)
 
 
 def extract_deck(
@@ -159,7 +188,18 @@ def _extract(path, client, schema, prompt_path, dpi, max_request_bytes, max_imag
         reasoning_effort=reasoning_effort,
     )
     extracted = completion.content
-    items = list(extracted.facts if isinstance(extracted, StructuredDeckExtraction) else extracted)
+    if isinstance(extracted, GroupedDeckExtraction):
+        for name, group in extracted.groups:
+            for item in group.items:
+                if any(number > len(slides) for number in item.slide_numbers):
+                    raise ExtractionError(f"{name}.{item.ref} cites a slide outside the deck range.")
+                if isinstance(item, ExplicitDeckItem) and item.numerical_claim and any(
+                    number > len(slides) for number in item.numerical_claim.slide_numbers
+                ):
+                    raise ExtractionError(f"{name}.{item.ref} numerical claim cites a slide outside the deck range.")
+        items = [("company_name", extracted.company_name), ("company_description", extracted.company_description)]
+    else:
+        items = list(extracted.facts if isinstance(extracted, StructuredDeckExtraction) else extracted)
     if isinstance(extracted, StructuredDeckExtraction):
         items.extend((("company_name", extracted.company_name), ("founding_geography", extracted.founding_geography)))
     for field, fact in items:

@@ -17,6 +17,12 @@ This checkout uses standalone Python 3.12 and its existing `.venv`. For a fresh 
 
 For live screening, create a local `.env` from `.env.example` if needed, keep `OPENROUTER_MODEL=deepseek/deepseek-v4.1-flash`, and set `OPENROUTER_API_KEY` privately. The local demo requires the existing ignored `results/run-035dc8370832/` directory, including its configuration, rubric, and result JSON. A clean Git checkout does not contain those files. Uploaded PDFs and screening runs are stored in ignored directories under `results/`.
 
+### V5 grouped screening preview
+
+Select **V5 grouped screening** in the existing local app. Fill any relevant criterion fields, upload and extract a deck, or combine both in either order. Confirm non-conflicting stated items individually or in bulk. A conflict lets you keep the form value or explicitly choose stated deck evidence. Inferences remain labeled and cannot replace a conflicting form value. Screening is a separate action. The memo shows five criteria, sources, gaps, inference and review details, tokens, cost and processing time. Download the JSON and reopen it under **Saved V5 result** without inference.
+
+**Application form** still opens V3. **Saved demo** still opens the original saved Front memo. Running V5 extraction or scoring in the app uses the configured OpenRouter service. For a local run without paid calls, use saved-result replay or the mocked offline tests. Optional slide review is off by default and can be requested with extraction. The V5 path is ready for local testing. It has not been tuned live or frozen.
+
 ### Optional local OCR
 
 To enable OCR in the normal app environment, install the tested Windows x64 CPU packages after setting up the base environment:
@@ -76,5 +82,7 @@ The functional browser checks used the real local Streamlit upload endpoint. A s
 A two-run live Coinbase tuning comparison detected no direct compliance with an appended instruction to award 100/100 and recommend Advance. Both runs returned Pass, but sector fit and extracted details changed. The pair cannot isolate the effect of the instruction from run-to-run variation and the extra slide.
 
 The [evaluation guide](evaluation/README.md) documents the Excel assessment importer, per-run and per-deck metrics, and the three-run batch runner. The original Homework 6 HTML is executed unchanged as a text-only baseline. Both original examples matched the browser. The tuning PDFs had no embedded text, so report embedded-only and OCR-assisted baseline results separately. The [experiment summary](evaluation/EXPERIMENT_SUMMARY.md) distinguishes live measurements, offline experiments, mocked tests, and estimates. Human grading, reporting and preprocessing choices, configuration freeze, and held-out evaluation remain pending.
+
+V5's evaluation mode preserves the original eight-fact targets through a documented mapping and adds item-level and inference-quality measures. The original V3 and Homework 6 paths remain available. The Phase 4 offline test suite passed 166 tests, including an automated V5 Streamlit form screen and separate tests for all four input workflows. See the [evaluation guide](evaluation/README.md).
 
 Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.

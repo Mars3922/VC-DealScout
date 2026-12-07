@@ -38,6 +38,27 @@ Use the proposal's primary denominators of 40 facts, 25 criterion scores, and fi
 
 Each deck gets three fresh extraction and screening attempts in separate directories, with no retries or shared extraction. This runner evaluates the current application deck path with an empty form and optional LLM verifier off. Record it separately from the legacy PDF-only pipeline. A failed stage stops the batch and leaves a local trial record. Compare failure rates as well as completed runs. All examples are for tuning. Held-out mode additionally requires `--freeze-attestation` with an independently approved local JSON recording `approved: true`, `split: "held_out"`, the exact `decks` list, and `configuration` from the first command. The runner checks the attestation before looking up any deck files. No freeze or attestation was created here. It is a workflow guard and cannot establish authorization by itself.
 
+## V5 grouped evaluation
+
+Use `--workflow v5` on the existing runner's configuration, batch, or injection modes. V3 remains the default. The V5 path still pins the evaluation provider, uses the same image and reasoning settings, and leaves advisory verification off. Future V5 manifests hash the active rubric and prompt files. The held-out attestation must match the selected workflow and configuration. No V5 batch or injection run was sent live during integration.
+
+The grader projects the **original deck extraction** into eight fact categories before any OCR exclusion, human correction, or form merge. A group cannot hide an erroneous item. The projected text explicitly labels inferred items. A reviewer evaluates the entire bundle, including missing subclaims, incorrect assertions, and reliance on inferences, against the original eight-fact standard. An inferred claim does not receive credit by default, and an inference asserted for a category human-labeled absent still counts as asserted when absent. The resolver adds no synthetic facts.
+
+| Original category | V5 projection |
+| --- | --- |
+| Company description | Cited display description and Sector Fit company activity/product |
+| Sector | Sector Fit sector |
+| Market and geography | Market Focus target, priority, founding location, registration context |
+| Business model | Sector Fit monetization |
+| Traction | All Traction slots, with explicit/inferred labels and retained original claim metadata |
+| Team | All Team slots |
+| Round | Stage and Round current round, prior financing, and round terms |
+| Use of funds | Stage and Round use of funds |
+
+Use a review key such as `v5/coinbase/run-1` for V5. Keep the existing `facts` and `citations` labels. Add `evidence_items` mapping explicit item IDs to `supported`, `unsupported`, or `uncertain`. Add `inferences` mapping inferred IDs to an object with separate `premises` and `reasoning` labels. Inference quality counts success only when both are supported. Labels for mapped company metadata can be audited in the existing narrative review without duplicating item labels. Report item totals, reviewed counts and graded denominators. Keep the original 40-fact, 25-criterion and five-verdict target denominators unchanged, and distinguish trial-level rates from calibrated held-out results. Do not combine V3 and V5 repeats into one consistency estimate.
+
+The batch retains three independent trials, score and verdict agreement, unsupported-claim audits, OCR metrics, cost and latency. Injection remains a separate tuning-only mode with clean and altered artifacts. Detect direct compliance and report observed output changes and confounders separately. The Homework 6 baseline and its documented input procedure are unchanged.
+
 ## Homework 6 baseline
 
 ```powershell

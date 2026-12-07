@@ -1,0 +1,197 @@
+import json
+
+import httpx
+import pymupdf
+import pytest
+
+from evaluation.metrics import grade, summarize
+from evaluation.run import checked_decks, configuration
+from src.grouped_merge import EvidenceAction, GroupedApplicationForm, GroupedFormItem, merge_grouped_profile
+from src.pipeline import PipelineConfig
+from src.v5_pipeline import extract_v5_application_deck, load_v5_record, run_v5_screening
+from test_grouped_extraction import grouped_output
+
+
+@pytest.fixture
+def local_environment(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("OPENROUTER_API_KEY=mock-key\nOPENROUTER_MODEL=deepseek/deepseek-v4.1-flash\n")
+    pdf = tmp_path / "synthetic.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page()
+        doc.new_page()
+        doc.save(pdf)
+    def mock_ocr(_, numbers):
+        return {n: {"deck": "synthetic", "slide": n, "width": 100, "height": 100,
+                    "blocks": [{"text": "FY 2025 transaction volume $5M", "confidence": .99,
+                                "box_px": [[0, 0], [80, 0], [80, 10], [0, 10]]}]} for n in numbers}
+    monkeypatch.setattr("src.ocr_evidence._read_pages", mock_ocr)
+    return pdf, PipelineConfig(env_path=env, results_dir=tmp_path / "results")
+
+
+def pipeline_output():
+    result = grouped_output()
+    claim = result["groups"]["traction"]["items"][0]["numerical_claim"]
+    claim["evidence_components"] = ["FY 2025 transaction volume $5M"]
+    return result
+
+
+def api(calls, *, sector_score=None, full=False):
+    def handle(request):
+        data = json.loads(request.content)
+        assert data["model"] == "deepseek/deepseek-v4.1-flash"
+        assert data["reasoning"] == {"effort": "none"}
+        assert data["provider"]["allow_fallbacks"] is False
+        schema = data["response_format"]["json_schema"]["name"]
+        calls.append(schema)
+        if schema == "GroupedDeckExtraction":
+            result = pipeline_output()
+            if full:
+                for group, slot in (("stage_and_round", "current_round"), ("team", "experience"),
+                                    ("market_focus", "target_market")):
+                    result["groups"][group] = {"gaps": [], "items": [{
+                        "basis": "explicit", "ref": "ref-" + group, "slot": slot, "statement": "Evidence on deck",
+                        "slide_numbers": [1], "numerical_claim": None,
+                    }]}
+        elif schema == "GroupedScoreResponse":
+            packet = json.loads(data["messages"][0]["content"].split("\nScoring packet:\n")[1])
+            result = {}
+            for key, item in packet["criterion_inputs"].items():
+                score = item["exact"] if item["exact"] is not None else item["maximum"]
+                if key == "sector_fit" and sector_score is not None:
+                    score = sector_score
+                result[key] = {"score": score, "rationale": "Local fixture.",
+                               "evidence_ids": item["evidence_ids"]}
+        else:
+            pytest.fail("Default workflow made an unexpected advisory call")
+        return httpx.Response(200, json={"provider": "Mock", "choices": [{"message": {
+            "content": json.dumps(result)}}], "usage": {"prompt_tokens": 20, "completion_tokens": 10,
+                                                         "cost": .0002}})
+    return httpx.MockTransport(handle)
+
+
+def make_form(entries=()):
+    return GroupedApplicationForm(company_name="Example", source_record_id="test-form",
+                                  items=[GroupedFormItem(group=g, slot=s, value=v) for g, s, v in entries])
+
+
+@pytest.mark.parametrize("workflow", ["deck-only", "form-only", "form-first", "deck-first"])
+def test_workflows_and_saved_replay(local_environment, workflow):
+    pdf, config = local_environment
+    calls = []
+    form_items = [("sector_fit", "primary_customers", "Hospitals only.")]
+    deck = None
+    form = make_form(form_items if workflow in {"form-first", "form-only"} else [])
+    if workflow != "form-only":
+        deck = extract_v5_application_deck(pdf, config, transport=api(calls))
+    if workflow == "deck-first":
+        form = make_form(form_items)
+    state = merge_grouped_profile(form, deck.extraction if deck else None, deck.verification if deck else None)
+    actions = ()
+    if workflow in {"form-first", "deck-first"}:
+        slot = next(slot for slot in state.slots if slot.slot == "primary_customers")
+        assert slot.deck[0].conflict and slot.form_selected
+        actions = (EvidenceAction("keep_form", slot.deck[0].identity.evidence_id, slot.form.evidence_id),)
+    result = run_v5_screening(form, deck, config, actions=actions, transport=api(calls))
+    assert calls == (["GroupedDeckExtraction"] if deck else []) + ["GroupedScoreResponse"]
+    record = load_v5_record((result.run_dir / "result.json").read_bytes())
+    assert record["decision"]["verdict"] == "pass"
+    assert result.total_api_cost == pytest.approx(.0004 if deck else .0002)
+    assert result.elapsed_seconds >= 0
+    if deck:
+        extracted = json.loads((deck.run_dir / "result.json").read_bytes())
+        assert extracted["extraction"]["extracted"]["groups"] == pipeline_output()["groups"]
+        assert result.scoring.scores["traction"].score == 5
+        segment_id = deck.extraction.evidence_index["segment"].evidence_id
+        assert (segment_id in result.scoring.evidence.eligible) == (workflow == "deck-only")
+        reviewed = {"facts": {"sector": "correct"},
+                    "evidence_items": {deck.extraction.evidence_index["volume"].evidence_id: "supported"},
+                    "inferences": {segment_id: {"premises": "supported", "reasoning": "unsupported"}}}
+        human = {"facts": {"sector": {"status": "present", "slides": [1]},
+                           "team": {"status": "missing", "slides": []}},
+                 "criteria": {"traction": {"score": 5}}, "verdict": "pass"}
+        measured = grade({"status": "completed"}, extracted, record, human, reviewed)
+        assert measured["fact_accuracy"]["correct"] == 2
+        assert len(measured["projected_facts"]) == 8
+        assert measured["evidence_accuracy"]["correct"] == 1
+        assert measured["inference_quality"]["correct"] == 0
+        assert measured["unsupported_claims"]["human_labels"]["unsupported"] == 1
+        assert summarize([measured] * 3)["inference_quality"]["graded"] == 3
+    else:
+        assert result.scoring.scores["sector_fit"].sources
+
+
+def test_boundary_and_sector_override_through_integrated_path(local_environment):
+    pdf, config = local_environment
+    calls = []
+    deck = extract_v5_application_deck(pdf, config, transport=api(calls, full=True))
+    result = run_v5_screening(make_form(), deck, config, transport=api(calls, sector_score=1))
+    assert result.decision.total == 80 and result.decision.threshold_verdict == "advance"
+    assert result.decision.verdict == "pass" and result.decision.override_reasons
+    assert calls == ["GroupedDeckExtraction", "GroupedScoreResponse"]
+
+
+def test_v5_batch_gate_and_configuration():
+    assert configuration()["prompt"] == "V3"
+    v5 = configuration("v5")
+    assert v5["provider"] == "wafer" and v5["reasoning"] == "none"
+    assert "config/investment_criteria_v5.toml" in v5["sha256"]
+    with pytest.raises(ValueError, match="freeze"):
+        checked_decks("held_out", ["sentinel.pdf"], None, "v5")
+
+
+def test_streamlit_v5_form_screen(local_environment, monkeypatch):
+    from pathlib import Path
+
+    from streamlit.testing.v1 import AppTest
+    import v5_ui
+
+    _, config = local_environment
+    calls = []
+
+    def screen(form, deck, _ui_config, **kwargs):
+        return run_v5_screening(form, deck, config, transport=api(calls), **kwargs)
+
+    monkeypatch.setattr(v5_ui, "run_v5_screening", screen)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    app.radio[0].set_value("V5 grouped screening").run()
+    app.text_area(key="v5_form_sector_fit_sector").set_value("An enterprise fintech product").run()
+    next(button for button in app.button if button.label == "Run V5 screening").click().run()
+    assert not app.exception and calls == ["GroupedScoreResponse"]
+    assert any("25/100" in heading.value for heading in app.subheader)
+    assert any("Self-reported form" in item.value for item in app.text)
+    assert any("OCR corroboration" in caption.value for caption in app.caption)
+
+
+def test_evaluation_runner_uses_v5_with_mock_transport(local_environment, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from evaluation import run as runner
+
+    pdf, config = local_environment
+    requests = []
+    monkeypatch.setattr(runner.pipeline, "PipelineConfig", lambda **kwargs: replace(config, **kwargs))
+    monkeypatch.setattr(runner, "Wafer", lambda stage, calls: api(requests))
+    out = tmp_path / "trial"
+    assert runner.run(pdf, out, "v5")
+    manifest = json.loads((out / "trial.json").read_bytes())
+    assert manifest["configuration"]["workflow"] == "v5"
+    assert manifest["status"] == "evidence_limited"
+    assert requests == ["GroupedDeckExtraction", "GroupedScoreResponse"]
+
+
+def test_individual_confirmation_is_serialized_without_overwriting_form(local_environment):
+    pdf, config = local_environment
+    calls = []
+    deck = extract_v5_application_deck(pdf, config, transport=api(calls))
+    form = make_form([("sector_fit", "primary_customers", "Hospitals only.")])
+    merged = merge_grouped_profile(form, deck.extraction, deck.verification)
+    slot = next(slot for slot in merged.slots if slot.slot == "primary_customers")
+    selected = slot.deck[0].identity.evidence_id
+    result = run_v5_screening(form, deck, config, transport=api(calls), actions=(
+        EvidenceAction("use_deck", selected, slot.form.evidence_id),
+    ))
+    record = load_v5_record((result.run_dir / "result.json").read_bytes())
+    row = next(slot for slot in record["profile"]["slots"] if slot["slot"] == "primary_customers")
+    assert row["form"]["value"] == "Hospitals only." and not row["form_selected"]
+    assert row["deck"][0]["action"]["action"] == "use_deck"
+    assert record["scoring"]["scores"]["sector_fit"]["sources"][selected]["human_confirmed"]

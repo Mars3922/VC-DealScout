@@ -11,6 +11,7 @@ from typing import Literal
 import pymupdf
 
 from .evidence_matcher import match_claim, potential_contradiction
+from .grouped_evidence import GroupedNumericalClaim
 from .schemas import NumericalClaim
 
 OCR_DPI = 144
@@ -83,7 +84,7 @@ def _fold(text: str) -> str:
     return "".join(text.casefold().translate(str.maketrans({"−": "-", "–": "-", "—": "-"})).split())
 
 
-def _metadata_issue(claim: NumericalClaim) -> str | None:
+def _metadata_issue(claim: NumericalClaim | GroupedNumericalClaim) -> str | None:
     expression = _fold(claim.source_expression)
     first = _DIGITS.search(expression)
     if not first or Decimal(first[0].replace(",", "")) != Decimal(claim.magnitude):
@@ -117,28 +118,41 @@ def _metadata_issue(claim: NumericalClaim) -> str | None:
 
 
 def verify_numerical_claims(path: str | Path, claims: list[NumericalClaim]) -> OCRReport:
+    return _verify_claims(path, [(claim.field, claim) for claim in claims])
+
+
+def verify_grouped_numerical_claims(
+    path: str | Path, claims: dict[str, GroupedNumericalClaim],
+) -> OCRReport:
+    """Reuse the current OCR engine with evidence IDs in the finding keys."""
+    return _verify_claims(path, list(claims.items()))
+
+
+def _verify_claims(
+    path: str | Path, claims: list[tuple[str, NumericalClaim | GroupedNumericalClaim]],
+) -> OCRReport:
     started = perf_counter()
     if not claims:
         return OCRReport(OCR_DPI, "not_needed", {}, (), perf_counter() - started)
-    numbers = {number for claim in claims for number in claim.slide_numbers}
+    numbers = {number for _, claim in claims for number in claim.slide_numbers}
     try:
         pages = _read_pages(Path(path), numbers)
     except (ImportError, OSError, RuntimeError, ValueError):
         findings = tuple(OCRFinding(
-            i, claim.field, "unavailable", True,
+            i, label, "unavailable", True,
             "Local OCR was unavailable. Review the original cited slides.", [],
-        ) for i, claim in enumerate(claims))
+        ) for i, (label, _) in enumerate(claims))
         return OCRReport(OCR_DPI, "unavailable", {}, findings, perf_counter() - started)
 
     findings = []
-    for index, claim in enumerate(claims):
+    for index, (label, claim) in enumerate(claims):
         issue = _metadata_issue(claim)
         if issue:
-            findings.append(OCRFinding(index, claim.field, "insufficient", True, issue, []))
+            findings.append(OCRFinding(index, label, "insufficient", True, issue, []))
             continue
         if not set(claim.slide_numbers) <= pages.keys():
             findings.append(OCRFinding(
-                index, claim.field, "insufficient", True, "One or more of the claim's own cited slides were unavailable.", [],
+                index, label, "insufficient", True, "One or more of the claim's own cited slides were unavailable.", [],
             ))
             continue
         cited = [pages[number] for number in dict.fromkeys(claim.slide_numbers)]
@@ -149,5 +163,5 @@ def verify_numerical_claims(path: str | Path, claims: list[NumericalClaim]) -> O
             )
             if conflict:
                 match = conflict
-        findings.append(OCRFinding(index, claim.field, **match))
+        findings.append(OCRFinding(index, label, **match))
     return OCRReport(OCR_DPI, "completed", pages, tuple(findings), perf_counter() - started)

@@ -1,0 +1,69 @@
+guide_version = 5
+guide_date = 2026-12-05
+clarifications_date = 2026-12-06
+
+[scoring]
+minimum = 0
+maximum = 5
+total_maximum = 100
+missing_score = 0
+
+[thresholds]
+advance_minimum = 80
+ask_for_more_minimum = 60
+
+[verdict_overrides.sector_fit]
+maximum_score = 1
+verdict = "pass"
+
+[policy.stage_and_round]
+series_b_maximum = 3
+
+[policy.traction]
+cumulative_users_only_maximum = 1
+cumulative_users_policy_status = "provisional"
+
+[policy.market_focus]
+status = "provisional"
+global_without_explicit_us_score = 4
+
+[criteria.sector_fit]
+weight_percent = 25
+[criteria.sector_fit.anchors]
+"0" = "Non-technology or unclear."
+"1" = "Technology outside target sectors, including purely consumer marketplaces."
+"3" = "Adjacent to target sectors or only partly within them."
+"5" = "Core business is fintech, e-commerce, a qualifying marketplace, or enterprise AI for businesses."
+
+[criteria.stage_and_round]
+weight_percent = 15
+[criteria.stage_and_round.anchors]
+"0" = "Stage and round are unstated."
+"1" = "Idea only, or Series C or later."
+"3" = "In range but unclear, pre-seed with a working product, or current Series B."
+"5" = "Seed through Series A with a live product and a clearly stated current round."
+
+[criteria.traction]
+weight_percent = 20
+[criteria.traction.anchors]
+"0" = "No actual traction evidence, or forecasts only."
+"1" = "Early actual usage or pilots with limited demonstrated traction, a waitlist, or cumulative users alone."
+"3" = "Some actual commercial or product traction, but limited scale, incomplete context, or no demonstrated trend."
+"5" = "Strong actual traction appropriate to the business model. Quantified revenue, transaction volume, or GMV with demonstrated growth can qualify. Active-user evidence can qualify when its definition, trend, retention, or engagement show strong adoption."
+
+[criteria.team]
+weight_percent = 25
+[criteria.team.anchors]
+"0" = "No relevant team evidence."
+"1" = "Backgrounds mostly unrelated to the business."
+"3" = "Relevant experience without a track record or with a clear team gap."
+"5" = "Direct sector experience and a track record across business and technical roles."
+
+[criteria.market_focus]
+weight_percent = 15
+[criteria.market_focus.anchors]
+"0" = "Target market unstated."
+"1" = "Other target markets without a US plan."
+"3" = "US is a later or secondary target."
+"4" = "Global market without explicit US inclusion."
+"5" = "US is a primary target, or explicitly included in a global target market."

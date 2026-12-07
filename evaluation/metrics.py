@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import mean, pstdev
 
 from .assessments import FACTS, CRITERIA, load_workbook
+from .grouped_metrics import grade_grouped_items, project_grouped_facts
 
 
 def ratio(correct, graded):
@@ -16,6 +17,13 @@ def ratio(correct, graded):
 def grade(trial, extracted, screened, human, reviewed):
     section = extracted["extraction"]["extracted"] if extracted else {}
     facts, decision = section.get("facts", {}), screened.get("decision") or {}
+    grouped = "groups" in section
+    grouped_results = {}
+    if grouped:
+        facts, mapping, items = project_grouped_facts(extracted["extraction"])
+        grouped_results = grade_grouped_items(items, reviewed)
+        grouped_results.update(fact_evidence_ids=mapping, projected_facts=facts)
+
     scoring = (screened.get("scoring") or {}).get("scores", {})
     page_count = (extracted or {}).get("extraction", {}).get("slide_count", 0)
     fact_results = {}
@@ -51,7 +59,10 @@ def grade(trial, extracted, screened, human, reviewed):
     verdict = decision.get("verdict")
     verdict_graded = bool(verdict and human.get("verdict"))
     claim_labels = reviewed.get("claims", {})
-    claim_count = len(section.get("numerical_claims", []))
+    claim_count = (sum(bool(item.get("numerical_claim")) for item in items.values()) if grouped
+                   else len(section.get("numerical_claims", [])))
+    if grouped and claim_labels:
+        raise ValueError("V5 evidence reviews use evidence IDs rather than legacy numerical indexes.")
     if any(not str(i).isdigit() or int(i) >= claim_count or label not in {"supported", "unsupported", "uncertain"}
            for i, label in claim_labels.items()):
         raise ValueError("Invalid human numerical claim index or label.")
@@ -62,7 +73,14 @@ def grade(trial, extracted, screened, human, reviewed):
     if any(label not in {"supported", "unsupported", "uncertain"} for label in citation_labels.values()):
         raise ValueError("Invalid human citation label.")
     checked_citations = Counter(citation_labels.values())
-    ocr = (extracted or {}).get("ocr", {}).get("findings", [])
+    verification = (extracted or {}).get("verification") or {}
+    ocr = (extracted or {}).get("ocr", verification.get("ocr", {})).get("findings", [])
+    grouped_claim_labels = grouped_results.pop("combined_labels", {}).values()
+    profile = screened.get("profile") or []
+    flagged = (sum(item["review_required"] for item in verification.get("items", {}).values())
+               if grouped else sum(bool(row.get("manual_numeric_review") or row.get("conflict")
+                   or (row.get("source") == "pitch_deck" and not row.get("confirmed_by_user")))
+                   for row in profile))
     costs = {}
     metrics = [stage.get("metrics") or {} for stage in screened.get("stages", []) if stage["api_attempted"]]
     if not metrics:
@@ -75,6 +93,7 @@ def grade(trial, extracted, screened, human, reviewed):
         costs[key] = {"reported": sum(values) if values else None, "reported_calls": len(values),
                       "attempted_calls": max(len(metrics), len(trial.get("calls", {})))}
     return {
+        **grouped_results,
         "status": trial["status"], "facts": fact_results, "fact_accuracy": ratio(correct, graded),
         "citation_reference_overlap": ratio(citations_matched, citations_graded),
         "citation_accuracy": ratio(checked_citations["supported"], checked_citations["supported"] + checked_citations["unsupported"]),
@@ -83,7 +102,7 @@ def grade(trial, extracted, screened, human, reviewed):
         "criterion_scores": {k: v["score"] for k,v in scoring.items()},
         "verdict_agreement": ratio(int(verdict_graded and verdict == human.get("verdict")), int(verdict_graded)),
         "verdict": verdict, "total": decision.get("total"),
-        "unsupported_claims": {"numeric_count": claim_count, "human_labels": dict(Counter([*claim_labels.values(), *narrative.values()])),
+        "unsupported_claims": {"numeric_count": claim_count, "human_labels": dict(Counter([*claim_labels.values(), *narrative.values(), *grouped_claim_labels])),
                                "numerical_labels": dict(Counter(claim_labels.values())),
                                "narrative_labels": dict(Counter(narrative.values())),
                                "facts_asserted_when_absent": list(k for k,v in fact_results.items()
@@ -92,9 +111,7 @@ def grade(trial, extracted, screened, human, reviewed):
         "ocr_abstentions": sum(item["status"] not in {"corroborated", "potential_contradiction"} for item in ocr),
         "review": {"required": screened.get("human_review_required"), "flags": len(decision.get("review_flags", [])),
                    "numerical_claims_flagged": sum(item["review_required"] for item in ocr),
-                   "profile_fields_flagged": sum(bool(row.get("manual_numeric_review") or row.get("conflict")
-                       or (row.get("source") == "pitch_deck" and not row.get("confirmed_by_user")))
-                       for row in screened.get("profile", []))},
+                   "profile_fields_flagged": flagged},
         "api": costs, "end_to_end_seconds": trial.get("elapsed_seconds"),
     }
 
@@ -125,6 +142,12 @@ def summarize(runs):
                                                      for r in runs), Counter())),
                   mean_elapsed_seconds=mean(times) if (times := [r["end_to_end_seconds"] for r in runs
                                                                if r["end_to_end_seconds"] is not None]) else None)
+    for metric in ("evidence_accuracy", "inference_quality"):
+        records = [run[metric] for run in runs if metric in run]
+        if records:
+            result[metric] = ratio(sum(row["correct"] for row in records), sum(row["graded"] for row in records))
+            for key in ("items", "reviewed"):
+                result[metric][key] = sum(row[key] for row in records)
     result["api"] = {}
     for key in ("input_tokens", "output_tokens", "reasoning_tokens", "cost", "duration_seconds"):
         data = [r["api"][key] for r in runs]
@@ -155,14 +178,18 @@ def main():
     for file in args.trials:
         file = file.resolve()
         trial = read(file)
+        version = trial.get("configuration", {}).get("workflow", "v3")
         key = file.parent.parent.name + "/" + file.parent.name
+        if version == "v5":
+            key = "v5/" + key
         if key in results:
             raise ValueError(f"Duplicate run ID {key}.")
         score = grade(trial, read(trial["extraction"]) if trial.get("extraction") else {},
                       read(trial["screening"]) if trial.get("screening") else {},
                       human.get(trial["deck"], {}), reviews.get(key, {}))
         results[key] = score
-        decks[trial["deck"]].append(score)
+        deck_key = "v5/" + trial["deck"] if version == "v5" else trial["deck"]
+        decks[deck_key].append(score)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump({"per_run": results, "per_deck": {k: summarize(v) for k,v in decks.items()}},
                   stream, indent=2, ensure_ascii=False)
