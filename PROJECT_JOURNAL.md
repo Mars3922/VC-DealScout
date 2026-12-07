@@ -228,6 +228,14 @@ Sijie narrowed V6 to a review-first workflow using the existing extraction, OCR,
 
 The 266-test offline suite passed. One pass over the original five tuning decks produced all five scores and a verdict on 5/5, meeting the 3/5 target. Every result was provisional and required human review. Front’s −3% monthly user churn was excluded after a contradiction, while separate Traction evidence remained eligible. The batch reported 61 warning flags, $0.01155713 API cost and 73.28 seconds wall time. Ten requests ran, and no retry was needed. The 32-image and other whole-deck limits remain. Preliminary completion does not measure evidence accuracy. No previously held-out deck was accessed. [V6 tuning report](results/v6-preliminary-tuning-ce8b86751fe2/TUNING_REPORT.md)
 
+### December 7 · V6 freeze and post-evaluation retesting
+
+The local tag v6-preliminary-freeze points to cfac60c813a91331eb5700f6a5cb37354290a8a6. The retest matched all five original PDF hashes and preserved the V5 freeze tag and results. All 15 scheduled attempts ran. V6 completed 4/5 primary attempts, above the 3/5 acceptance threshold, and 12/15 overall. Every completed screen was preliminary. LinkedIn Series B failed preflight on all three attempts because its 37 slides exceed the 32-image limit. It remains in both denominators.
+
+Verdicts repeated across all three runs on each of the four completed decks. Weighted totals still varied by 6 to 16 points within those decks. V6 populated 28/40 primary fact slots, versus 17/40 in V5. The batch produced 158 warning flags. No explicit numerical contradiction was detected in saved verification. The 24 API calls consumed 192,221 input tokens and 47,411 output tokens, cost $0.02970556, and used no retries or reported reasoning tokens. Wall time was 223.32 seconds. V5 produced no complete verdicts, retained its original denominators, and reported $0.02175858 across 18 calls with usage. Three additional V5 calls had unreported usage and cost.
+
+The retest establishes improved observed operational completion. It is not an independent held-out evaluation and does not establish better evidence accuracy or human agreement. None of the prior scorecards was used. No implementation or scoring changes followed the freeze. [Manifest](results/v6-post-evaluation-retest-eeb77f298fdc/freeze-manifest.json) · [Full report](results/v6-post-evaluation-retest-eeb77f298fdc/V6_POST_EVALUATION_RETEST_REPORT.md)
+
 ## Human–AI collaboration and future entries
 
 Sijie reviewed the outputs and set approval boundaries, including preserving V1, changing controlled variables deliberately, replaying failures offline, and separating tuning from held-out evaluation. Aziz supplied domain judgment and owns independent grading. Codex assisted with implementation, experiments, tests and documentation. A human makes the final investment decision.
