@@ -104,4 +104,18 @@ Embedded-only export uses PyMuPDF sorted text, strips page boundary whitespace, 
 
 There was no successful fresh end-to-end live run after the rationale-validation changes. The final Front smoke extraction returned company metadata and gaps without criterion evidence, and the empty-evidence guard stopped scoring. Numerical prose detection and OCR matching are rule-based. They can miss unusual expressions, disagree on signs or units, or withhold mixed claims. OCR corroboration is source matching, and inferred conclusions and provisional scores require review. Optional interpretation checks and rationale adjudication remain conservative. Published processing times exclude human review. Without independent human labels, reported metrics describe coverage, repeatability, failures and review burden.
 
+### Held-out execution outcome
+
+The frozen implementation is tagged v5-evaluation-freeze at d76ea26fbba408cfcb015d6a7c171f7a73dc2ca9. The fifteen attempts produced zero validated, zero provisional and fifteen incomplete results. Nine reached scoring and preserved 33 criterion scores. No total or verdict was issued. Preserve these attempts in the final denominators. The report gives per-attempt scores, exact failure classes, workload, and partial-score variation. Examples include a deck exceeding the local image count limit, transport failures, and rationale false positives. Keep independent reference scorecards blind until the human assessment is complete, then use the evidence packet in a separate review pass. [Held-out report](../results/held-out-v5-309b380042bf/HELD_OUT_EVALUATION_REPORT.md) · [Grading handoff](../results/held-out-v5-309b380042bf/HUMAN_GRADING_HANDOFF.md)
+
+### December 7 · Frozen V6 post-evaluation retesting protocol
+
+Use local tag **v6-preliminary-freeze** to identify the warning-based V6 implementation. The original **v5-evaluation-freeze** tag and all V5 outcomes remain separate. The five decks already appeared in the V5 evaluation. This is post-evaluation retesting, with no independent held-out claim.
+
+Run the original five PDFs in the same filename order, three deck-only attempts each. Attempt 1 is the prespecified primary attempt. Count all 15 attempts and all five primaries, including LinkedIn if preflight rejects it. Acceptance requires at least three primaries with all five scores, a weighted total and a verdict. These are preliminary assessments, and human review is required.
+
+Use the same grouped extraction and scoring prompts, investment rubric, model, Wafer pin, 96 DPI extraction, 144 DPI OCR, and disabled reasoning and optional verification. V6 allows one transient retry per request and one empty extraction retry. Permit only those internal retries. The retest harness calls the frozen pipeline directly because the ordinary V6 tuning command stays limited to the tuning folder. Record every available response, usage metric, error, warning and review flag. No form evidence, human scores, external data or corrections enter the pipeline.
+
+Compared with V5, V6 keeps unverified numbers eligible with warning labels, withholds explicit contradictions and known repeated disputed figures, and substitutes an evidence-based explanation when the original rationale fails a noncritical check. It still enforces score structure, rubric bounds and the sector override. The whole-deck image, byte and context limits remain. Production of a preliminary verdict measures operational completion. Accuracy and human agreement are ungraded without independent labels.
+
 Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.

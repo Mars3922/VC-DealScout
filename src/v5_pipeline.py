@@ -44,35 +44,64 @@ class V5Screening:
     assessment_completeness: str
     human_review_required: bool
     failure: dict | None = None
+    screening_mode: str = "strict"
 
 
 @contextmanager
-def _client(config, transport, run_dir):
+def _client(config, transport, run_dir, *, preliminary=False, observe_retry=None):
     measured = _MeasuredTransport(transport if transport is not None else
                                   httpx.HTTPTransport(retries=0, trust_env=False), config.max_request_bytes)
+    options = {"pinned_provider": "wafer", "observe_retry": observe_retry} if preliminary else {}
     with OpenRouterClient(env_path=config.env_path, timeout=config.timeout_seconds,
-                          max_retries=0, transport=measured, diagnostic_dir=run_dir) as client:
+                          max_retries=int(preliminary), transport=measured, diagnostic_dir=run_dir, **options) as client:
         if client.model_id != config.model_id:
             raise ValueError("Configured model does not match the model in .env.")
         yield client, measured
 
 
+def _retry_observer(run_dir, stage, stages):
+    def record(reason, metrics):
+        _save(run_dir / f"{stage}-retry-{uuid4().hex[:8]}.json", {"reason": reason, "metrics": metrics})
+        stages.append(StageRecord(stage + "_retry", "retrying", metrics.duration_seconds if metrics else 0,
+                                  metrics, api_attempted=True))
+    return record
+
+
 def extract_v5_application_deck(
     pdf: str | Path, config: PipelineConfig = PipelineConfig(), *,
-    advisory: bool = False, transport=None, progress=None,
+    advisory: bool = False, transport=None, progress=None, preliminary: bool = False,
 ) -> V5Deck:
     started = perf_counter()
     run_dir = config.results_dir / ("v5-deck-" + uuid4().hex[:12])
     run_dir.mkdir(parents=True, exist_ok=False)
     stage = "extraction"
+    stages = []
     try:
         if progress:
             progress(15, text="Extracting evidence for five criteria")
-        with _client(config, transport, run_dir) as (client, measured):
-            extraction = extract_grouped_deck(pdf, client, source_record_id=run_dir.name, audit_dir=run_dir)
-            stages = [StageRecord("extraction", "completed", perf_counter() - started,
-                                  extraction.metrics, measured.request_bytes,
-                                  prompt_version="grouped-v1", api_attempted=True)]
+        retry = _retry_observer(run_dir, "extraction", stages)
+        with _client(config, transport, run_dir, preliminary=preliminary, observe_retry=retry) as (client, measured):
+            for attempt in range(1, 3 if preliminary else 2):
+                started_attempt = perf_counter()
+                audit = run_dir
+                if preliminary:
+                    audit = run_dir / f"extraction-attempt-{attempt}"
+                    audit.mkdir()
+                try:
+                    extraction = extract_grouped_deck(pdf, client, source_record_id=run_dir.name, audit_dir=audit)
+                except OpenRouterError as error:
+                    if (preliminary and attempt == 1
+                            and any(issue.code == "empty_content" for issue in error.validation_issues)):
+                        retry("Extraction returned no model text.", error.metrics)
+                        continue
+                    raise
+                if preliminary and attempt == 1 and not extraction.evidence_index:
+                    retry("Extraction returned no usable evidence items.", extraction.metrics)
+                    continue
+                stages.append(StageRecord("extraction", "completed", perf_counter() - (started_attempt if preliminary else started),
+                                          extraction.metrics, measured.request_bytes,
+                                          prompt_version="grouped-v1", api_attempted=True))
+                break
             _save(run_dir / "extraction.json", extraction)
             stage = "verification"
             if progress:
@@ -104,7 +133,7 @@ def _record_failure(directory, stage, error):
 def run_v5_screening(
     form: GroupedApplicationForm, deck: V5Deck | None = None,
     config: PipelineConfig = PipelineConfig(), *, actions: tuple[EvidenceAction, ...] = (),
-    rubric_path: str | Path = _RUBRIC, transport=None, progress=None,
+    rubric_path: str | Path = _RUBRIC, transport=None, progress=None, preliminary: bool = False,
 ) -> V5Screening:
     started = perf_counter()
     profile = merge_grouped_profile(form, deck.extraction if deck else None,
@@ -119,6 +148,7 @@ def run_v5_screening(
         progress(40, text="Scoring eligible evidence")
     stage_started = perf_counter()
     response_metrics = measured = client = scoring = failure = None
+    retries = []
 
     def observe_response(raw, metrics):
         nonlocal response_metrics
@@ -126,10 +156,12 @@ def run_v5_screening(
         _save(run_dir / "scoring-response.json", {"model_response": raw, "metrics": metrics})
 
     try:
-        with _client(config, transport, run_dir) as (client, measured):
+        retry = _retry_observer(run_dir, "scoring", retries)
+        with _client(config, transport, run_dir, preliminary=preliminary, observe_retry=retry) as (client, measured):
             scoring = score_grouped_profile(
                 profile, client, rubric_path=rubric_path, observe_response=observe_response,
                 record_context=lambda context: _save(run_dir / "scoring-context.json", context),
+                **({"preliminary": True} if preliminary else {}),
             )
     except (OpenRouterError, ValueError, OSError) as error:
         scoring = getattr(error, "partial_scoring", None)
@@ -152,14 +184,14 @@ def run_v5_screening(
             "quarantined_text_source": "scoring-response.json",
         })
     decision = scoring.decision if scoring else None
-    stages = (deck.stages if deck else ()) + (
+    stages = (deck.stages if deck else ()) + tuple(retries) + (
         StageRecord("scoring", "failed" if failure else "completed", perf_counter() - stage_started,
                     failure["metrics"] if failure else scoring.metrics,
                     measured.request_bytes if measured else None, prompt_version="grouped-v5",
                     api_attempted=bool(measured and measured.sent)),
     )
     cost = [stage.metrics.cost if stage.metrics else None for stage in stages if stage.api_attempted]
-    review = bool(failure or (decision and (decision.review_flags or decision.missing_information))
+    review = bool(preliminary or failure or (decision and (decision.review_flags or decision.missing_information))
                   or (deck and deck.verification.advisory_error))
     result = V5Screening(run_dir, "screening-v5", profile, deck.verification if deck else None,
                          scoring, decision,
@@ -167,7 +199,7 @@ def run_v5_screening(
                          stages, sum(cost) if all(item is not None for item in cost) else None,
                          perf_counter() - started + (deck.elapsed_seconds if deck else 0),
                          "incomplete" if failure else "provisional" if review else "complete",
-                         review, failure)
+                         review, failure, "preliminary" if preliminary else "strict")
     _save(run_dir / "result.json", result)
     if progress:
         progress(100, text="Screening result saved")

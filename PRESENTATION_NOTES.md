@@ -242,6 +242,22 @@
 
 **Evidence and demo.** Show the tag and a five-by-three run grid. Highlight Run 1 as preselected for the original targets. Report observed stability and process metrics alongside a pending independent grading column. [Evaluation protocol](evaluation/README.md)
 
+### Frozen held-out result · Criterion evidence survived, verdicts did not
+
+**Key message.** V5 withheld all 15 verdicts under the frozen configuration. Nine attempts still produced useful partial scores and evidence for review.
+
+**Evidence and visualization.** Use a five-by-three grid with separate symbols for local preflight rejection, transport failure, and incomplete scoring. Beside it, show 33 retained criterion scores and no issued verdicts. The 37-slide LinkedIn deck exceeded the 32-image limit. Contrast an unlinked numerical claim with a rubric score such as “warrants 5” that the rationale check also rejected. [Held-out report](results/held-out-v5-309b380042bf/HELD_OUT_EVALUATION_REPORT.md)
+
+**Caveat.** The primary runs populated 17/40 fact slots. Coverage does not measure correctness. Independent scorecards are pending, and no verdict stability or human-review savings can be inferred.
+
+### V6 · Human-review warnings instead of discarded scores
+
+**Key message.** The preliminary workflow produced five scores and a verdict on all five tuning decks. All five results explicitly require human review.
+
+**Evidence and demo.** Show the existing grouped UI with V6 preliminary screening selected. In the Front memo, demonstrate the excluded negative churn claim, separate eligible Traction evidence, the conservative Team cap and the mandatory Sector Fit Pass. Compare the 5/5 completion rate with the pre-specified 3/5 tuning target. [Tuning report](results/v6-preliminary-tuning-ce8b86751fe2/TUNING_REPORT.md)
+
+**Caveat.** This was one run per original tuning deck and there were 61 review flags. The same whole-deck request limits remain, and V6 was not evaluated on the previously held-out decks. Any later use of those decks is post-evaluation retesting.
+
 ## Update before presentation
 
 - Add V5 only after approval and implementation. Show the rubric change that materially affects a case, with an example and a source.

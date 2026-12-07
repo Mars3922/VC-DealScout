@@ -2,7 +2,7 @@
 
 from dataclasses import asdict, dataclass
 from datetime import date
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 import re
 from typing import Literal
@@ -15,7 +15,7 @@ from .grouped_normalization import _number_fingerprints
 from .grouped_merge import GroupedProfile, GroupName
 from .llm_client import OpenRouterClient, RequestMetrics
 from .numerical_coverage import (
-    duration_quantities, literal_quantities, material_quantities, rationale_review, remove_numeric_clauses,
+    clauses, duration_quantities, literal_quantities, material_quantities, rationale_review, remove_numeric_clauses,
     uncovered_rationale,
 )
 from .schemas import CriterionScoreValue, NonEmptyText
@@ -258,13 +258,27 @@ def _market_anchor(items, policy):
     return None, None, ()
 
 
-def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedScoringEvidence:
+def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict, *, preliminary: bool = False) -> GroupedScoringEvidence:
     eligible = {}
     excluded = {}
     observed = set()
     gaps = []
     flags = []
     withheld = {}
+    disputed = [
+        (slot.group, set(item.item.numerical_claim.slide_numbers),
+         {number[0] for number in literal_quantities(item.item.numerical_claim.source_expression)})
+        for slot in profile.slots for item in slot.deck
+        if isinstance(item.item, ExplicitDeckItem) and item.item.numerical_claim
+        and any(f.outcome in {"potential_contradiction", "mismatch", "contradicts"} for f in item.review.findings)
+    ] if preliminary else []
+
+    def without_disputed(text, group, slides):
+        values = {value for other, citations, numbers in disputed
+                  if group == other or citations.intersection(slides) for value in numbers}
+        rejected = tuple(part for part in clauses(text)
+                         if any(number[0] in values for number in material_quantities(part)))
+        return (" ".join(part for part in clauses(text) if part not in rejected), rejected) if rejected else (text, ())
 
     def flag_withholding(key, fragments):
         if fragments:
@@ -287,7 +301,8 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
             else:
                 observed.add(group)
                 reason = _exclusion(group, name, slot.form.value, None)
-                statement, fragments = remove_numeric_clauses(slot.form.value)
+                statement, fragments = (without_disputed(slot.form.value, group, ())
+                                        if preliminary else remove_numeric_clauses(slot.form.value))
                 flag_withholding(key, fragments)
                 if reason or not statement:
                     excluded[key] = reason or "Material form numbers lack a linked structured claim with a verification record."
@@ -308,11 +323,49 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
                     flags.append(f"{group}.{name}: deck market context differs from the selected form target.")
             if not candidate.eligible or reason:
                 excluded[key] = reason or "Evidence is withheld."
+                if preliminary and any(f.outcome in {"potential_contradiction", "mismatch", "contradicts"}
+                                       for f in candidate.review.findings):
+                    flags.append(f"{group}.{name}: contradictory deck evidence was excluded ({key}).")
+                    if number:
+                        withheld[key] = (number.source_expression,)
                 continue
             source = SourceReference("pitch_deck", identity.source.source_record_id, group, name,
                                      tuple(identity.source.slide_numbers),
                                      tuple(identity.numerical_source.slide_numbers) if identity.numerical_source else (),
                                      candidate.confirmed)
+            if preliminary:
+                statement, fragments = without_disputed(item.statement, group, source.slides)
+                rationale = None
+                if isinstance(item, InferredDeckItem):
+                    rationale, removed = without_disputed(item.rationale, group, source.slides)
+                    fragments += removed
+                    flags.append(f"{group}.{name}: inference requires human review ({key}).")
+                    if removed:
+                        statement = ""
+                if number:
+                    if without_disputed(f"{number.metric}: {number.source_expression}", group, source.numerical_slides)[1]:
+                        number = None
+                    else:
+                        components = [part for part in number.evidence_components
+                                      if not without_disputed(part, group, source.numerical_slides)[1]]
+                        period = number.reporting_period
+                        if period and without_disputed(period, group, source.numerical_slides)[1]:
+                            period = None
+                        number = number.model_copy(update={"evidence_components": components, "reporting_period": period})
+                flag_withholding(key, fragments)
+                if not statement:
+                    excluded[key] = "The prose repeated a disputed numerical claim."
+                    continue
+                corroborated = number is not None and any(
+                    f.method == "ocr" and f.outcome == "corroborated" for f in candidate.review.findings)
+                if ((not corroborated and (number or material_quantities(statement)))
+                        or (corroborated and uncovered_rationale(statement, (number,)))):
+                    flags.append(f"{group}.{name}: numerical evidence is unverified ({key}).")
+                eligible[key] = ScoringItem(
+                    key, item.basis, statement, source, number, tuple(identity.premise_ids), rationale,
+                    not candidate.confirmed or not corroborated or candidate.review.review_required,
+                )
+                continue
             statement, fragments = remove_numeric_clauses(item.statement)
             rationale = item.rationale if isinstance(item, InferredDeckItem) else None
             if rationale and material_quantities(rationale):
@@ -379,11 +432,13 @@ class GroupedScoreValidationError(ValueError):
 
 def score_grouped_profile(
     profile: GroupedProfile, client: OpenRouterClient, *, rubric_path: str | Path = _RUBRIC,
-    observe_response=None, record_context=None,
+    observe_response=None, record_context=None, preliminary: bool = False,
 ) -> GroupedScoringResult:
     """Make one text scoring call and apply the versioned verdict rule locally."""
     rubric = load_v5_rubric(rubric_path)
-    evidence = prepare_grouped_scoring(profile, rubric)
+    evidence = prepare_grouped_scoring(profile, rubric, preliminary=preliminary)
+    if preliminary and not evidence.eligible:
+        raise ValueError("No usable evidence remains for preliminary scoring.")
     packet = {"rubric": rubric, "evidence": {key: asdict(item) for key, item in evidence.eligible.items()},
               "criterion_inputs": {key: asdict(value) for key, value in evidence.criteria.items()},
               "missing_slots": [gap.split(":", 1)[0] for gap in evidence.missing_slots]}
@@ -394,15 +449,43 @@ def score_grouped_profile(
         record_context({"output_token_limit": 4096, "criterion_inputs": packet["criterion_inputs"],
                         "numerical_withholding_ids": tuple(evidence.numerical_withholding)})
     options = {"observe_response": observe_response} if observe_response else {}
+    flags = list(evidence.review_flags)
+
+    def parse_preliminary(raw):
+        data = loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("Scoring response must be a JSON object.")
+        for group in GROUP_SLOTS:
+            proposal = data.get(group)
+            if not isinstance(proposal, dict):
+                continue
+            refs = proposal.get("evidence_ids")
+            cleaned = list(dict.fromkeys(x for x in refs if isinstance(x, str) and x.strip())) if isinstance(refs, list) else []
+            if refs != cleaned:
+                flags.append(f"{group}: malformed or repeated evidence references were ignored.")
+            proposal["evidence_ids"] = cleaned
+            reason = proposal.get("rationale")
+            if not isinstance(reason, str) or not reason.strip():
+                flags.append(f"{group}: no usable model explanation was returned.")
+                proposal["rationale"] = "No usable model explanation was returned."
+            # V6 keeps optional commentary in the audited raw response.
+            if proposal.pop("rubric_interpretation", None) is not None:
+                flags.append(f"{group}: optional model commentary retained in the audit for review.")
+        return GroupedScoreResponse.model_validate(data, strict=True, extra="forbid")
+
+    if preliminary:
+        options["parse_response"] = parse_preliminary
     response = client.complete_structured(prompt, GroupedScoreResponse, max_tokens=4096,
                                           reasoning_effort="none", **options)
     result = {}
-    flags = list(evidence.review_flags)
     failures = []
     review_notes = {}
     for group, proposed in response.content:
         try:
-            result[group] = _validate_criterion(group, proposed, evidence, rubric, flags, review_notes)
+            if preliminary:
+                result[group] = _preliminary_criterion(group, proposed, evidence, rubric, flags, review_notes)
+            else:
+                result[group] = _validate_criterion(group, proposed, evidence, rubric, flags, review_notes)
         except GroupedScoreValidationError as error:
             failures.append(error)
     if failures:
@@ -496,4 +579,45 @@ def _validate_criterion(group, proposed, evidence, rubric, flags, review_notes):
         proposed.score, rationale, bound.coverage, ids,
         {item.evidence_id: item.source for item in chosen}, inferred, interpretation,
         "provisional" if provisional else "validated",
+    )
+
+
+def _preliminary_criterion(group, proposed, evidence, rubric, flags, review_notes):
+    bound = evidence.criteria[group]
+    ids = tuple(key for key in proposed.evidence_ids if key in bound.evidence_ids)
+    chosen = [evidence.eligible[key] for key in ids]
+    warnings = []
+    if ids != tuple(proposed.evidence_ids) or (not ids and bound.evidence_ids):
+        warnings.append("Some scorer references were unavailable or unselected. Review the evidence links.")
+    score = bound.exact if bound.exact is not None else min(proposed.score, bound.maximum)
+    if group == "traction" and chosen and all(_cumulative_only(item) for item in chosen):
+        score = min(score, rubric["policy"]["traction"]["cumulative_users_only_maximum"])
+    if group == "team" and chosen and score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
+        score -= 1
+    if group == "market_focus":
+        score = max(int(anchor) for anchor in rubric["criteria"][group]["anchors"] if int(anchor) <= score)
+    if score != proposed.score:
+        warnings.append("The model score was adjusted to the applicable rubric bound.")
+    if bound.coverage != "supported":
+        warnings.append("No usable criterion evidence. The rubric-defined missing-evidence score applies.")
+    rationale = proposed.rationale
+    citation = re.findall(r"\bev-[a-f0-9]{4,64}(?![a-z0-9])", rationale, re.I)
+    invalid_refs = any(sum(key.startswith(ref.casefold()) for key in ids) != 1 for ref in citation)
+    withdrawn_values = {value[0] for fragments in evidence.numerical_withholding.values()
+                        for fragment in fragments for value in literal_quantities(fragment)}
+    repeats_withheld = any(value[0] in withdrawn_values for value in material_quantities(rationale))
+    if invalid_refs or repeats_withheld or rationale_review(rationale, tuple(item.number for item in chosen if item.number)):
+        review_notes[f"{group}.rationale"] = "preliminary_review"
+        warnings.append("Original rationale retained for audit. Its claims or references need review.")
+        rationale = ("Selected evidence: " + " | ".join(item.statement for item in chosen) if chosen
+                     else "No usable cited explanation was returned. Review the criterion evidence.")
+    if proposed.rubric_interpretation is not None:
+        # Keep optional model commentary in the raw response rather than treating it as evidence.
+        review_notes[f"{group}.rubric_interpretation"] = "preliminary_review"
+    if any(item.review_required for item in chosen):
+        warnings.append("Selected deck evidence remains AI-extracted or requires review.")
+    flags.extend(f"{group}: {warning}" for warning in warnings)
+    return GroupedCriterionScore(
+        score, rationale, bound.coverage, ids, {item.evidence_id: item.source for item in chosen},
+        tuple(item.evidence_id for item in chosen if item.basis == "inferred"), None, "provisional",
     )

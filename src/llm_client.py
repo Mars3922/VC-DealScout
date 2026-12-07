@@ -96,6 +96,8 @@ class OpenRouterClient:
         max_retries: int = 2,
         transport: httpx.BaseTransport | None = None,
         diagnostic_dir: str | Path | None = None,
+        pinned_provider: str | None = None,
+        observe_retry: Callable[[str, RequestMetrics], None] | None = None,
     ):
         if type(max_retries) is not int or not 0 <= max_retries <= 3:
             raise ValueError("max_retries must be an integer between 0 and 3.")
@@ -117,6 +119,8 @@ class OpenRouterClient:
                               if value and re.search(r"key|token|password|secret|authorization", name, re.I))
         self._diagnostic_dir = Path(diagnostic_dir) if diagnostic_dir is not None else None
         self._max_retries = max_retries
+        self._pinned_provider = pinned_provider
+        self._observe_retry = observe_retry
         self._http = httpx.Client(
             headers={"Authorization": f"Bearer {key}"},
             timeout=timeout,
@@ -211,12 +215,13 @@ class OpenRouterClient:
             payload["provider"] = {"require_parameters": True}
         if reasoning_effort is not None:
             payload.setdefault("provider", {})["require_parameters"] = True
-        if self._max_retries == 0:
+        if self._max_retries == 0 or self._pinned_provider:
             payload.setdefault("provider", {})["allow_fallbacks"] = False
+        if self._pinned_provider:
+            payload["provider"]["only"] = [self._pinned_provider]
 
         started = perf_counter()
-        response = self._post(payload, started)
-        duration = perf_counter() - started
+        response, duration = self._post(payload, started)
         metrics = RequestMetrics(self.model_id, None, None, None, duration, output_token_limit=max_tokens)
         try:
             data = response.json()
@@ -332,8 +337,9 @@ class OpenRouterClient:
             return value
         return None
 
-    def _post(self, payload: dict, started: float) -> httpx.Response:
+    def _post(self, payload: dict, started: float) -> tuple[httpx.Response, float]:
         for attempt in range(self._max_retries + 1):
+            attempt_started = perf_counter() if self._observe_retry else started
             response = None
             exception_type = None
             try:
@@ -349,7 +355,7 @@ class OpenRouterClient:
                 message, retryable = "OpenRouter request could not be sent.", False
             else:
                 if response.is_success:
-                    return response
+                    return response, perf_counter() - attempt_started
                 status = response.status_code
                 message = {
                     401: "OpenRouter authentication failed (HTTP 401).",
@@ -357,19 +363,21 @@ class OpenRouterClient:
                     429: "OpenRouter rate limit reached (HTTP 429).",
                 }.get(status, f"OpenRouter request failed (HTTP {status}).")
                 retryable = status in _RETRYABLE
+            duration = perf_counter() - attempt_started
+            data = {}
+            if response is not None:
+                try:
+                    body = response.json()
+                except ValueError:
+                    pass
+                else:
+                    if isinstance(body, dict):
+                        data = body
+            metrics = replace(self._response_metrics(data, duration, payload["max_tokens"]), exception_type=exception_type)
             if not retryable or attempt == self._max_retries:
-                duration = perf_counter() - started
-                data = {}
-                if response is not None:
-                    try:
-                        body = response.json()
-                    except ValueError:
-                        pass
-                    else:
-                        if isinstance(body, dict):
-                            data = body
-                metrics = replace(self._response_metrics(data, duration, payload["max_tokens"]), exception_type=exception_type)
                 raise OpenRouterError(message, metrics) from None
+            if self._observe_retry:
+                self._observe_retry(message, metrics)
             sleep(0.25 * 2**attempt)
         raise AssertionError("Retry loop did not return or raise.")
 

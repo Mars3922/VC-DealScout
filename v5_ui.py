@@ -34,6 +34,8 @@ def _show_error(error):
 def render_v5_memo(record):
     decision = record["decision"]
     st.header("Screening memo")
+    if record.get("screening_mode") == "preliminary":
+        st.info("AI-generated preliminary screen. A human investor should review the evidence and decision.")
     review = record.get("human_review_required", False)
     if decision is None:
         st.warning("Incomplete screening · Human review required")
@@ -152,6 +154,9 @@ def render_v5_application(results_dir):
     config = PipelineConfig(results_dir=results_dir)
     state = st.session_state
     actions = state.setdefault("v5_actions", {})
+    preliminary = st.checkbox("V6 preliminary screening", key="v6_preliminary", on_change=_invalidate,
+                             help="Use warning-based scoring. Deck claims may be unverified and require human review.")
+    mode = {"preliminary": True} if preliminary else {}
     with st.expander("Upload & Extract"):
         uploaded = st.file_uploader("Pitch deck PDF", type=["pdf"], key="v5_pdf")
         advisory = st.checkbox("Optional LLM slide review", key="v5_advisory")
@@ -228,7 +233,7 @@ def render_v5_application(results_dir):
         _invalidate()
         bar = st.progress(0, text="Preparing merged evidence")
         try:
-            result = run_v5_screening(form, deck, config, actions=tuple(actions.values()), progress=bar.progress)
+            result = run_v5_screening(form, deck, config, actions=tuple(actions.values()), progress=bar.progress, **mode)
             state["v5_result"] = (result.run_dir / "result.json").read_bytes()
         except (OpenRouterError, ValueError, OSError) as error:
             _show_error(error)
