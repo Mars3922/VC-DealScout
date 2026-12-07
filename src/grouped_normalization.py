@@ -17,13 +17,23 @@ from .schemas import ExtractedFact
 
 _ITEM = TypeAdapter(DeckItem)
 _DRAFT_ITEM = TypeAdapter(DraftExplicitItem | InferredDeckItem)
+_COUNT_UNITS = (
+    r"active\s+(?:users?|customers?|clients?|accounts?)|paying\s+(?:customers?|clients?)|"
+    r"users?|customers?|clients?|advisors?|accounts?|cards?|subscribers?|members?|merchants?|"
+    r"companies|company|transactions?|signups?|sign-ups?|orders?|sessions?|downloads?|followers?|"
+    r"posts?|queries|people|employees?|pilots?"
+)
 _NUMBER = re.compile(
-    r"(?<![\w.])(?P<approx>approximately\s+|about\s+|[~≈]\s*)?"
+    r"(?<![\w.])(?P<bound>more than\s+|over\s+|at least\s+|less than\s+|under\s+|at most\s+)?"
+    r"(?P<approx>approximately\s+|about\s+|[~≈]\s*)?"
     r"(?P<sign>[+\-−–])?\s*(?P<currency>[$€£])?\s*"
     r"(?P<value>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?P<suffix>%|[kmb](?!\w)|\s+(?:percent|times|thousand|million|billion|days?|weeks?|months?|years?|hours?|minutes?|seconds?)\b|[x×](?!\w))?"
+    r"(?P<suffix>%|[kmb](?!\w)|\s+(?:percent|times|thousand|million|billion|days?|weeks?|months?|years?|"
+    r"hours?|minutes?|seconds?|" + _COUNT_UNITS + r")\b|[x×](?!\w))?"
+    r"(?P<trailing_bound>\+)?(?P<comparison>\s+(?:YoY|MoM|QoQ|CAGR)\b)?"
     r"(?![\w]|[.,]\d)", re.I,
 )
+_COMPOSITE_JOIN = re.compile(r"\s+(?:with|and|alongside|while|to reach)\s+", re.I)
 _SCALE = {"k": 1000, "m": 1000000, "b": 1000000000,
           "thousand": 1000, "million": 1000000, "billion": 1000000000}
 _FORECAST = re.compile(r"\b(?:forecast\w*|project(?:ed|ions?)?|targets?|estimate\w*|scenarios?|to be profitable)\b", re.I)
@@ -81,6 +91,25 @@ def _quote_contains(label, components):
     return any(pattern.search(part) for part in components)
 
 
+def _isolate_composite_metric(label, components, literal):
+    """Keep a quoted metric fragment and its own literal quantity in a composite."""
+    stated = _number_fingerprints(literal)
+    if not _number_fingerprints(label) - stated:
+        return label, components, False
+    for join in _COMPOSITE_JOIN.finditer(label):
+        prefix, remainder = label[:join.start()].strip(), label[join.end():]
+        if (prefix and not _number_fingerprints(prefix) and _number_fingerprints(remainder) - stated
+                and _quote_contains(prefix, components)):
+            isolated = [part for part in components if not _number_fingerprints(part) - stated]
+            # Both fragments already appear verbatim in the supplied source context.
+            if not _quote_contains(prefix, isolated):
+                isolated.append(prefix)
+            if not _quote_contains(literal, isolated):
+                isolated.append(literal)
+            return prefix, isolated, True
+    return label, components, False
+
+
 def _legacy_label(label, components, expression):
     """Recover literal labels from the archived representation without inventing words."""
     aliases = [
@@ -97,6 +126,29 @@ def _legacy_label(label, components, expression):
     raise ValueError("Literal metric label is unsupported by the supplied source context.")
 
 
+def _attach_quoted_count_context(number, components):
+    """Recover an omitted bound or count noun only from a unique literal match."""
+    quoted = [candidate for part in components for candidate in _NUMBER.finditer(part)]
+    literal = number[0].strip()
+    if any(candidate[0].strip() == literal for candidate in quoted):
+        return number
+    context = {}
+    for candidate in quoted:
+        if any(candidate[key] != number[key] for key in ("value", "sign", "currency", "approx", "comparison", "trailing_bound")):
+            continue
+        if number["bound"] and candidate["bound"] != number["bound"]:
+            continue
+        suffix = (candidate["suffix"] or "").strip()
+        if candidate["suffix"] != number["suffix"] and (
+            number["suffix"] or not re.fullmatch(_COUNT_UNITS, suffix, re.I)
+        ):
+            continue
+        context[candidate[0].strip()] = candidate
+    if len(context) == 1:
+        return next(iter(context.values()))
+    raise ValueError("The exact numerical expression is missing from the literal evidence components.")
+
+
 def _normalize_number(raw: LiteralNumericalEvidence):
     """Parse literal notation and retain only context that has source support."""
     original = raw.model_dump()
@@ -108,10 +160,8 @@ def _normalize_number(raw: LiteralNumericalEvidence):
         match = next(_NUMBER.finditer(expression), None)
     if not match:
         raise ValueError("Source expression is not an unambiguous single numerical value.")
+    match = _attach_quoted_count_context(match, components)
     literal = match[0].strip()
-    quoted = any(candidate[0].strip() == literal for part in components for candidate in _NUMBER.finditer(part))
-    if not quoted:
-        raise ValueError("The exact numerical expression is missing from the literal evidence components.")
     sign = "negative" if match["sign"] in {"-", "−", "–"} else "positive" if match["sign"] else "unsigned"
     approx = match["approx"].strip().casefold() if match["approx"] else None
     magnitude = match["value"].replace(",", "")
@@ -139,7 +189,8 @@ def _normalize_number(raw: LiteralNumericalEvidence):
         # The archived source expression already includes this wording verbatim.
         growth_index = next(index for index, part in enumerate(components) if _quote_contains("grew", [part]))
         components[growth_index] = expression
-    limitations = []
+    label, components, isolated = _isolate_composite_metric(label, components, literal)
+    limitations = ["Isolated this metric from a quoted composite; adjacent figures are separate evidence."] if isolated else []
     period = raw.reporting_period
     if period and not _quote_contains(period, components):
         period = None
@@ -311,6 +362,10 @@ def normalize_grouped_response(
                 )
                 for source_group, slides, keys, metric, values in blocked_numbers
             )
+            if overlaps and claim is not None and _number_fingerprints(claim.metric) <= _number_fingerprints(claim.source_expression):
+                # The verified scoring view uses the claim's own measurement rather
+                # than the source sentence's secondary figures.
+                overlaps = False
             if overlaps:
                 quarantined.append(AuditEvent(locations[item.ref], "Prose repeats a quarantined quantity on a shared slide.", item.ref))
                 candidates.pop(item.ref)

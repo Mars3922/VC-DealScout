@@ -21,8 +21,33 @@ _ROOT = Path(__file__).resolve().parents[1]
 _RUBRIC = _ROOT / "config/investment_criteria_v5.toml"
 _PROMPT = _ROOT / "prompts/scoring_grouped_v5.txt"
 _MARKET_SLOTS = {"target_market", "market_priority"}
-_GLOBAL = re.compile(r"\b(?:global(?:ly)?|worldwide|world-wide)\b", re.I)
-_US = re.compile(r"(?<!\w)(?:U\.?S\.?(?:A\.?)?|United States)(?!\w)")
+_US = re.compile(r"(?<!\w)(?:U\.?S\.?(?:A\.?)?|(?i:United States)|(?-i:us)(?=\s+(?i:market|customers|sales)))(?!\w)")
+_FUTURE_MARKET = re.compile(r"\b(?:future|later|secondary|second phase|planned expansion|expand|expansion|"
+                            r"plan(?:s|ning)? to enter|will enter|next market|additional capital)\b", re.I)
+_ACTUAL_OR_PRIMARY = re.compile(
+    r"\b(?:primary|main|core|initial|priority|current(?:ly)?|actual|"
+    r"paying customers?|(?:customer|product) target|sales|customers? in|operat(?:es|ing|ions?))\b", re.I
+)
+_GLOBAL_TARGET = re.compile(
+    r"(?:^\s*(?:global|worldwide|world-wide)(?:[\s,]+(?:explicitly\s+)?including\b|[.!]?\s*$)|"
+    r"\b(?:global|worldwide|world-wide)\s+(?:target\b|markets?\b|customers?\b)|"
+    r"\b(?:target(?:ing)?|serv(?:es|ing)|markets?)\b.{0,35}\b(?:globally|worldwide|world-wide|global)\b)", re.I
+)
+_CONTEXT_ONLY = re.compile(
+    r"\b(?:incorporat\w*|headquarter\w*|found(?:ed|ing)(?:\s+in|\s+location)|"
+    r"nationality|founders? (?:are|from)|registered\s+in)\b", re.I
+)
+_GEOGRAPHIC_ACTIVITY = re.compile(
+    r"\b(?:clients?|customers?|sales|sell(?:s|ing)?|sold|markets?|target|expand|expansion|"
+    r"operat(?:es|ing|ions?)|shipping|launch)\b", re.I
+)
+_VAGUE_MARKET = re.compile(
+    r"^\s*(?:international(?: service| product| availability)?|global capabilities|available anywhere|"
+    r"cross-border(?: payments?)?|international payments?|global product)\s*[.!]?\s*$", re.I
+)
+_NEGATED_US = re.compile(
+    r"\b(?:no|without|exclud(?:es|ing))\s+(?:a\s+|the\s+)?(?:U\.?S\.?|United States)\b", re.I
+)
 _CUMULATIVE = re.compile(r"\b(?:total|cumulative|registered)\s+(?:users?|signups?|accounts?)\b|\b(?:signups?|registrations?)\b", re.I)
 _OTHER_TRACTION = re.compile(r"\b(?:active users?|dau|mau|wau|revenue|mrr|arr|gmv|volume|growth|retention|"
                              r"engagement|paying customers?|paid customers?|pilots?|churn)\b", re.I)
@@ -62,6 +87,7 @@ class CriterionInput:
     maximum: int
     exact: int | None
     policy_note: str | None
+    anchor_evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,10 +99,16 @@ class GroupedScoringEvidence:
     review_flags: tuple[str, ...]
 
 
+class RubricInterpretation(GroupedModel):
+    statement: NonEmptyText
+    evidence_ids: list[NonEmptyText]
+
+
 class GroupedScoreProposal(GroupedModel):
     score: CriterionScoreValue
     rationale: NonEmptyText
     evidence_ids: list[NonEmptyText]
+    rubric_interpretation: RubricInterpretation | None = None
 
     @model_validator(mode="after")
     def unique_ids(self):
@@ -101,6 +133,7 @@ class GroupedCriterionScore:
     evidence_ids: tuple[str, ...]
     sources: dict[str, SourceReference]
     inferred_ids: tuple[str, ...]
+    rubric_interpretation: RubricInterpretation | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +151,9 @@ def load_v5_rubric(path: str | Path = _RUBRIC) -> dict:
         raise ValueError("Expected the five-criterion V5 rubric.")
     limits = (rubric["policy"]["stage_and_round"]["series_b_maximum"],
               rubric["policy"]["traction"]["cumulative_users_only_maximum"],
-              rubric["policy"]["market_focus"]["global_without_explicit_us_score"])
+              *(rubric["policy"]["market_focus"][key] for key in (
+                  "global_without_explicit_us_score", "us_actual_or_primary_score", "us_future_or_secondary_score",
+              )))
     if any(type(value) is not int or not 0 <= value <= 5 for value in limits):
         raise ValueError("V5 criterion limits must be integer scores from 0 to 5.")
     if "missing_information" in rubric["verdict_overrides"]:
@@ -141,8 +176,13 @@ def _exclusion(group, slot, statement, number):
         return "A forecast is not current financing evidence."
     if group == "traction" and number and number.time_basis == "unspecified":
         return "An unspecified time basis cannot establish actual traction."
-    if group == "market_focus" and slot not in _MARKET_SLOTS:
-        return "Founding or registration context does not establish target market."
+    if group == "market_focus":
+        if slot not in _MARKET_SLOTS or (
+            _CONTEXT_ONLY.search(statement) and not _GEOGRAPHIC_ACTIVITY.search(statement)
+        ):
+            return "Company location alone does not establish geographic market focus."
+        if _VAGUE_MARKET.fullmatch(statement):
+            return "Generic international availability does not establish an explicit target market."
     if group == "team" and slot == "advisors":
         return "Advisor count or presence alone does not establish team qualifications."
     return None
@@ -166,6 +206,48 @@ def _numeric_scoring_view(number):
     period = f", {number.reporting_period}" if number.reporting_period else ""
     description = f"{number.metric}: {number.source_expression} ({number.time_basis}{period})."
     return description, number.model_copy(update={"evidence_components": quotes})
+
+
+def _market_anchor(items, policy):
+    """Resolve clear policy cases. Leave nuanced geographic interpretation to the scorer."""
+    global_ids, current_us, future_us = [], [], []
+    for item in items:
+        text = item.statement
+        global_target = bool(_GLOBAL_TARGET.search(text))
+        us = bool(_US.search(text)) and not _NEGATED_US.search(text)
+        if us:
+            # A future US plan does not become current because a separate item says global.
+            # Direct current/primary activity and explicit global inclusion can qualify.
+            future_phrase = _FUTURE_MARKET.search(text)
+            if future_phrase:
+                expansion = re.split(r"\b(?:except|but|while)\b", text[future_phrase.start():], maxsplit=1,
+                                     flags=re.I)[0]
+                if _US.search(expansion) and not _NEGATED_US.search(expansion) and not _ACTUAL_OR_PRIMARY.search(expansion):
+                    future_us.append(item.evidence_id)
+            inclusion = re.search(r"\binclud\w*\b([^;!?]*)", text, re.I)
+            if (global_target and inclusion and _US.search(inclusion[1])
+                    and not _FUTURE_MARKET.search(inclusion[1]) and not _NEGATED_US.search(inclusion[1])):
+                current_us.append(item.evidence_id)
+            for clause in re.split(r"[,;]|\b(?:but|while|and plans? to)\b", text, flags=re.I):
+                if not _US.search(clause) or _NEGATED_US.search(clause):
+                    continue
+                if _FUTURE_MARKET.search(clause):
+                    future_us.append(item.evidence_id)
+                elif (_ACTUAL_OR_PRIMARY.search(clause)
+                      or (global_target and re.search(r"\b(?:includ\w*|with)\b", clause, re.I))
+                      or _US.fullmatch(clause.strip().rstrip("."))):
+                    current_us.append(item.evidence_id)
+        elif global_target:
+            global_ids.append(item.evidence_id)
+    for ids, key, note in (
+        (current_us, "us_actual_or_primary_score", "Actual, primary, or explicitly included US target."),
+        (future_us, "us_future_or_secondary_score", "Future expansion or secondary US target."),
+        (global_ids if not any(_US.search(item.statement) for item in items) else [],
+         "global_without_explicit_us_score", "Explicit global target without specific US mention."),
+    ):
+        if ids:
+            return policy[key], note, tuple(dict.fromkeys(ids))
+    return None, None, ()
 
 
 def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedScoringEvidence:
@@ -229,6 +311,7 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
         items = [item for item in eligible.values() if item.source.group == group]
         coverage = "supported" if items else "unresolved" if group in observed else "missing"
         maximum, exact, note = rubric["scoring"]["maximum"], None, None
+        anchor_ids = ()
         if not items:
             exact = rubric["scoring"]["missing_score"]
         elif group == "stage_and_round" and any(
@@ -238,16 +321,14 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
             note = "Current Series B maximum."
         elif group == "traction" and all(_cumulative_only(item) for item in items):
             maximum = rubric["policy"][group]["cumulative_users_only_maximum"]
-            note = "Provisional cumulative-user-only maximum."
+            note = "Cumulative-user-only maximum."
         elif group == "team" and not _team_top_anchor_possible(items):
             maximum = rubric["scoring"]["maximum"] - 1
             note = "The top Team anchor requires relevant experience and a cited track record."
-        elif group == "market_focus" and any(_GLOBAL.search(item.statement) for item in items) and not any(
-            _US.search(item.statement) for item in items
-        ):
-            exact = rubric["policy"][group]["global_without_explicit_us_score"]
-            note = "Provisional global market without explicit US inclusion."
-        criteria[group] = CriterionInput(coverage, tuple(item.evidence_id for item in items), maximum, exact, note)
+        elif group == "market_focus":
+            exact, note, anchor_ids = _market_anchor(items, rubric["policy"][group])
+        criteria[group] = CriterionInput(coverage, tuple(item.evidence_id for item in items), maximum, exact, note,
+                                         anchor_ids)
     return GroupedScoringEvidence(eligible, excluded, criteria, tuple(gaps), tuple(dict.fromkeys(flags)))
 
 
@@ -274,6 +355,13 @@ def score_grouped_profile(
                 or proposed.score > bound.maximum
                 or (bound.exact is not None and proposed.score != bound.exact)):
             raise ValueError(f"Invalid V5 score or evidence selection for {group}.")
+        interpretation = proposed.rubric_interpretation
+        if interpretation is not None and (
+            not interpretation.evidence_ids
+            or len(interpretation.evidence_ids) != len(set(interpretation.evidence_ids))
+            or not set(interpretation.evidence_ids) <= set(ids)
+        ):
+            raise ValueError(f"Rubric interpretation for {group} must cite selected eligible evidence.")
         chosen = [evidence.eligible[key] for key in ids]
         if group == "traction" and chosen and all(_cumulative_only(item) for item in chosen) and (
             proposed.score > rubric["policy"]["traction"]["cumulative_users_only_maximum"]
@@ -281,10 +369,14 @@ def score_grouped_profile(
             raise ValueError("A high traction score cannot cite only cumulative users.")
         if group == "team" and proposed.score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
             raise ValueError("Team 5 must cite relevant experience and track-record evidence.")
-        if group == "market_focus" and bound.policy_note and not any(_GLOBAL.search(item.statement) for item in chosen):
-            raise ValueError("The global-market anchor must cite evidence of global market focus.")
+        if group == "market_focus" and str(proposed.score) not in rubric["criteria"][group]["anchors"]:
+            raise ValueError("Market Focus must use a confirmed market anchor.")
+        if bound.anchor_evidence_ids and not set(ids).intersection(bound.anchor_evidence_ids):
+            raise ValueError("The market-focus score must cite evidence for its applicable anchor.")
         inferred = tuple(item.evidence_id for item in chosen if item.basis == "inferred")
         rationale = proposed.rationale
+        if interpretation:
+            rationale += " Rubric interpretation: " + interpretation.statement
         if inferred:
             rationale += " Relies on inferred evidence: " + ", ".join(inferred) + "."
             flags.append(f"{group}: scoring relied on deck inference.")
@@ -293,7 +385,7 @@ def score_grouped_profile(
         if bound.coverage == "unresolved":
             flags.append(f"{group}: evidence is unresolved or insufficient for scoring.")
         result[group] = GroupedCriterionScore(proposed.score, rationale, bound.coverage, ids,
-                                             {item.evidence_id: item.source for item in chosen}, inferred)
+                                             {item.evidence_id: item.source for item in chosen}, inferred, interpretation)
     missing = tuple(group for group, item in result.items() if item.coverage == "missing")
     decision = calculate_decision({group: item.score for group, item in result.items()}, rubric,
                                   missing_facts=evidence.missing_slots, missing_criteria=missing,

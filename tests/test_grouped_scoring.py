@@ -192,3 +192,55 @@ def test_structured_forecast_and_dependent_inference_are_held_from_packet():
     assert {id_for(deck, ref) for ref in ("volume", "segment")} <= result.evidence.excluded.keys()
     assert id_for(deck, "pilot") in result.evidence.eligible
     assert "$5M" not in json.dumps(scoring.packet)
+
+
+@pytest.mark.parametrize(("entries", "expected"), [
+    ([("target_market", "US is the primary market")], 5),
+    ([("target_market", "Currently serving paying customers in the United States")], 5),
+    ([("target_market", "Global, explicitly including the US")], 5),
+    ([("target_market", "Global target including Europe, the US, and Asia")], 5),
+    ([("target_market", "Global target market")], 4),
+    ([("target_market", "Global target market"), ("market_priority", "US is a future expansion market")], 3),
+    ([("target_market", "The U.S. is a secondary market")], 3),
+    ([("target_market", "Global target market"),
+      ("market_priority", "Additional capital will allow us to expand into Europe, the US, and Asia.")], 3),
+    ([("target_market", "Incorporated in Delaware and headquartered in the US")], 0),
+    ([("target_market", "Founders are American")], 0),
+    ([("target_market", "International")], 0),
+])
+def test_market_policy_distinguishes_actual_future_and_context(entries, expected):
+    profile = form_profile([("market_focus", slot, value) for slot, value in entries])
+    prepared = prepare_grouped_scoring(profile, load_v5_rubric())
+    assert prepared.criteria["market_focus"].exact == expected
+
+
+def test_future_market_score_requires_citing_future_us_evidence():
+    profile = form_profile([
+        ("market_focus", "target_market", "Global market"),
+        ("market_focus", "market_priority", "Later expansion into the US"),
+    ])
+    prepared = prepare_grouped_scoring(profile, load_v5_rubric())
+    global_ids = [key for key, item in prepared.eligible.items() if item.source.slot == "target_market"]
+    with pytest.raises(ValueError, match="applicable anchor"):
+        score_grouped_profile(profile, MockScorer({"market_focus": (3, global_ids)}))
+
+
+def test_non_revenue_traction_can_reach_five_but_forecasts_cannot():
+    profile = form_profile([
+        ("traction", "active_users", "No revenue. Weekly active users rose from 500 to 2,000 over the last year."),
+        ("traction", "retention", "Actual quarterly customer retention is 92%."),
+        ("traction", "forecast", "Forecast revenue of $2M next year."),
+    ])
+    client = MockScorer()
+    result = score_grouped_profile(profile, client)
+    assert result.scores["traction"].score == 5
+    assert "$2M" not in json.dumps(client.packet)
+    assert client.packet["rubric"]["policy"]["traction"]["cumulative_users_policy_status"] == "confirmed"
+
+def test_market_disallows_unlisted_intermediate_anchor():
+    profile = form_profile([("market_focus", "target_market", "Sales in Spain and Italy.")])
+    prepared = prepare_grouped_scoring(profile, load_v5_rubric())
+    with pytest.raises(ValueError, match="confirmed market anchor"):
+        score_grouped_profile(profile, MockScorer({"market_focus": (
+            2, prepared.criteria["market_focus"].evidence_ids,
+        )}))

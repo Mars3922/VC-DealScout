@@ -72,7 +72,7 @@
 
 **Visual.** Show one criterion with three rows: a cited explicit premise, a clearly labeled linked inference and a missing slot. Mark it as a prototype data example.
 
-**Caveat.** Phase 1 validates structure, without establishing that a conclusion follows from the real slide. The running app and V5 scoring integration remain unchanged at this checkpoint. Market Focus is still provisional.
+**Caveat.** Phase 1 validates structure, without establishing that a conclusion follows from the real slide. The running app and V5 scoring integration remain unchanged at this checkpoint. Market Focus was still provisional at that checkpoint and was confirmed after the five-deck batch.
 
 ### V5 Phase 2 demonstration candidate
 
@@ -92,7 +92,7 @@
 
 **Evidence and visual.** Show two mocked decision cases side-by-side. An 85/100 screen with missing Market Focus advances under V5 and is capped at Ask for more under V3. A separate 80/100 case with Sector Fit 1 remains Pass under V5. Highlight the missing evidence marker and override reason. [V5 rubric](config/investment_criteria_v5.toml) · [Offline scoring tests](tests/test_grouped_scoring.py)
 
-**Caveat.** These are deterministic policy fixtures with mocked scores. The cumulative-only ceiling and Market Focus anchors are provisional, model judgment still needs tuning, and the running app has not switched to V5.
+**Caveat.** These are deterministic policy fixtures with mocked scores. The cumulative-only ceiling and Market Focus anchors were confirmed after the batch. These fixtures do not measure live model judgment.
 
 ### Integrated V5 local preview
 
@@ -102,7 +102,7 @@
 
 **Evidence and demo.** Show a saved V5 report and expand one criterion to see evidence, citations and missing information. The mocked local integration suite covered all four workflows and V5 replay. The evaluator maps back to the original eight-fact standard and adds item and inference grading. [Integration tests](tests/test_v5_pipeline.py) · [Evaluation guide](evaluation/README.md)
 
-**Caveat.** Report the 166 offline tests as integration evidence. Live V5 scoring and held-out accuracy are still pending. Label provisional policy settings explicitly.
+**Caveat.** Report the 166 offline tests as integration evidence. Live V5 scoring and held-out accuracy are still pending. Label settings by the version used in each experiment.
 
 ### First live V5 trial · a guardrail caught a broken evidence link
 
@@ -151,6 +151,32 @@
 **Evidence and visual.** Use slide 8 and the offline replay to show the two withheld ticks and recovered caption. The previous live V5 result was 67 Ask for more, versus Aziz's workbook result of 87 Advance in 11 minutes. The corrected replay produced no new score. [Final replay](results/front-v5-chart-replay-b148d5f5db/final-policy-summary.json) · [Local benchmark](results/tuning-human-benchmarks/assessment.json)
 
 **Caveat.** The chart safeguard is conservative and uses OCR geometry. The workbook contains the five criterion judgments and timings, but no original eight-fact answers. It retains the prior missing-information cap. Keep assessor minutes separate from model latency and reviewer time.
+
+### Five-deck live tuning comparison
+
+**Key message.** The V5 tuning batch completed all five decks, with 15/25 criterion scores within one point and 2/5 verdicts matching Aziz. The largest gaps were in assessing geographic targets and the meaning of evidence, not merely locating numbers.
+
+**Evidence and visual.** Show a five-by-five heat map of absolute score differences with a verdict column. Annotate Dropbox Market (AI 0 vs human 5), Front Market (0 vs 4), and Coinbase Traction (3 vs 5, despite the cited chart showing a rising series). Front's live batch retained separate ARR and MRR growth and withheld the chart estimate, wrong-sign churn and forecast. [Batch comparison and evidence audit](results/v5-five-tuning-faba24cc3e/TUNING_BATCH_REPORT.md)
+
+**Caveat.** These are known tuning decks, one run each. All five required human review. The automated batch took 106.82 seconds versus 56 recorded human-assessment minutes, but reviewer time and correction were not measured. Do not present this as held-out performance or end-to-end time savings.
+
+### Confirmed policy · Geography and traction after tuning
+
+**Key message.** Score geographic market activity and plans directly. Actual or primary US activity or an explicitly US-inclusive global target can earn 5. Global with no US mention is 4, future or secondary US plans are 3, other markets with no stated US plan are 1, and insufficient evidence is 0.
+
+**Why it matters.** This makes a future expansion plan, a global product feature and a founder's nationality distinguishable from a demonstrated or explicitly targeted geographic market.
+
+**Evidence and visual.** Show paired geography examples beside the confirmed anchors. Show a non-revenue example with sustained active-user and retention evidence next to the cumulative-user-only ceiling of 1. The offline regression suite passed 211 tests. These are policy examples, with no replacement scores for the tuning batch. [Confirmed rubric](config/investment_criteria_v5.toml) · [Evaluation protocol](evaluation/README.md)
+
+**Caveat.** Keep the 36/40 eight-fact target, report additional evidence and inference measures separately, and exclude outside knowledge, future company outcomes, and human benchmark answers from deck-only scoring. External enrichment remains a future extension.
+
+### Offline improvement · Count parsing and explicit score interpretation
+
+**Key message.** The tuning batch showed that an ordinary count noun can prevent a real number from reaching scoring. The final technical change recovers independent printed evidence and makes rubric interpretation traceable to selected IDs.
+
+**Evidence and visual.** Show Uber slide 13: 15 clients and five advisors now survive validation and corroborate in OCR, but only the client count is eligible for scoring. Compare Monzo's recovered 120,000 cards with its still-quarantined spend expression. Coinbase's “International” label is now withheld from Market Focus. [Replay summary](results/v5-operating-evidence-replay-29f65d044f/summary.json)
+
+**Caveat.** These are offline replays of already generated responses. They produced no new scores or verdicts. The prompts now explicitly ask for useful deck-grounded inferences and contextual Traction and Sector Fit reasoning, but these changes still need live testing. The original batch and human benchmark remain intact.
 
 ## Update before presentation
 

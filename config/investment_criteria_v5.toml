@@ -21,11 +21,13 @@ series_b_maximum = 3
 
 [policy.traction]
 cumulative_users_only_maximum = 1
-cumulative_users_policy_status = "provisional"
+cumulative_users_policy_status = "confirmed"
 
 [policy.market_focus]
-status = "provisional"
+status = "confirmed"
 global_without_explicit_us_score = 4
+us_actual_or_primary_score = 5
+us_future_or_secondary_score = 3
 
 [criteria.sector_fit]
 weight_percent = 25
@@ -49,7 +51,7 @@ weight_percent = 20
 "0" = "No actual traction evidence, or forecasts only."
 "1" = "Early actual usage or pilots with limited demonstrated traction, a waitlist, or cumulative users alone."
 "3" = "Some actual commercial or product traction, but limited scale, incomplete context, or no demonstrated trend."
-"5" = "Strong actual traction appropriate to the business model. Quantified revenue, transaction volume, or GMV with demonstrated growth can qualify. Active-user evidence can qualify when its definition, trend, retention, or engagement show strong adoption."
+"5" = "Strong actual traction appropriate to the business model. Quantified revenue, transaction volume, or GMV with demonstrated growth can qualify. Without revenue, actual active users, sustained growth, retention, engagement, or other operating evidence can still support a 5 when sufficiently strong. Forecasts do not count as actual operating results."
 
 [criteria.team]
 weight_percent = 25
@@ -62,8 +64,8 @@ weight_percent = 25
 [criteria.market_focus]
 weight_percent = 15
 [criteria.market_focus.anchors]
-"0" = "Target market unstated."
+"0" = "Insufficient evidence about geographic sales, customers, operations, product targets, or expansion plans."
 "1" = "Other target markets without a US plan."
-"3" = "US is a later or secondary target."
-"4" = "Global market without explicit US inclusion."
-"5" = "US is a primary target, or explicitly included in a global target market."
+"3" = "US is a future expansion market or secondary market."
+"4" = "An explicitly global target market without specific mention of the US."
+"5" = "The US is an actual or primary target market, or is explicitly included in the global target market."

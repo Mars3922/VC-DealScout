@@ -59,6 +59,16 @@ Use a review key such as `v5/coinbase/run-1` for V5. Keep the existing `facts` a
 
 The batch retains three independent trials, score and verdict agreement, unsupported-claim audits, OCR metrics, cost and latency. Injection remains a separate tuning-only mode with clean and altered artifacts. Detect direct compliance and report observed output changes and confounders separately. The Homework 6 baseline and its documented input procedure are unchanged.
 
+## Confirmed V5 policy and evaluation boundaries
+
+Market Focus uses geographic business activity, product target markets, customer and sales evidence, and explicit expansion plans. The confirmed anchors are 5 for an actual or primary US market or explicit US inclusion in a global target, 4 for an explicit global target without US mention, 3 for future or secondary US expansion, 1 for other geographic markets with no stated US plan, and 0 for insufficient evidence. Company domicile, founding location, headquarters, nationality and generic product availability cannot establish a target market on their own. Deck-supported inference may qualify and must retain its evidence links.
+
+Traction still caps cumulative-user-only evidence at 1. Strong actual active users, sustained growth, retention, engagement, or other operating evidence appropriate to the business model can support 5 without revenue. Forecasts remain separate from actual results.
+
+For the formal evaluation, use only the dated deck contents. Do not include benchmark answers, external search, facts from later periods, current company knowledge, or subsequently received corrections in extraction or scoring. Websites, customer or sales records, and other credible sources are a future enrichment option and would need separate provenance and a separate evaluation design. There is no external retrieval in V5.
+
+Keep the original eight-fact target of **at least 36 correct out of 40** across five held-out decks. Use the existing grouped-to-eight mapping, without a second extraction call. Distinguish correct absence, a present fact missed by the AI, assertion despite absence, and an inaccurate stated fact. Review all categories for the primary comparison and report ungraded counts explicitly. Keep evidence-level accuracy, inference quality, unsupported claims, and review burden beside this primary target. Measure actual human review minutes separately if available. Preserve the criterion agreement target (at least 20/25 within one point), verdict agreement target (at least 4/5), three-run stability, injection and unsupported-claim safety checks, and cost and latency reporting. Freeze the primary-run selection and repeat-run protocol before accessing held-out decks, without choosing the best of the three repeats. The tuning benchmark retains its original workbook labels and historical policy.
+
 ## Homework 6 baseline
 
 ```powershell
