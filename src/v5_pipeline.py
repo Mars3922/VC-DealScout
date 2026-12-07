@@ -35,14 +35,15 @@ class V5Screening:
     schema_version: str
     profile: GroupedProfile
     verification: GroupedVerification | None
-    scoring: GroupedScoringResult
-    decision: Decision
+    scoring: GroupedScoringResult | None
+    decision: Decision | None
     weights: dict[str, int]
     stages: tuple[StageRecord, ...]
     total_api_cost: float | None
     elapsed_seconds: float
     assessment_completeness: str
     human_review_required: bool
+    failure: dict | None = None
 
 
 @contextmanager
@@ -116,25 +117,50 @@ def run_v5_screening(
     _save(run_dir / "rubric.json", rubric)
     if progress:
         progress(40, text="Scoring eligible evidence")
+    stage_started = perf_counter()
+    response_metrics = measured = client = scoring = failure = None
+
+    def observe_response(raw, metrics):
+        nonlocal response_metrics
+        response_metrics = metrics
+        _save(run_dir / "scoring-response.json", {"model_response": raw, "metrics": metrics})
+
     try:
-        stage_started = perf_counter()
         with _client(config, transport, run_dir) as (client, measured):
-            scoring = score_grouped_profile(profile, client, rubric_path=rubric_path)
-        stages = deck.stages if deck else ()
-        stages += (StageRecord("scoring", "completed", perf_counter() - stage_started, scoring.metrics,
-                               measured.request_bytes, prompt_version="grouped-v5", api_attempted=True),)
+            scoring = score_grouped_profile(
+                profile, client, rubric_path=rubric_path, observe_response=observe_response,
+                record_context=lambda context: _save(run_dir / "scoring-context.json", context),
+            )
     except (OpenRouterError, ValueError, OSError) as error:
-        _record_failure(run_dir, "scoring", error)
-        raise
+        message = str(error) if not isinstance(error, OSError) else "Local scoring input or audit I/O failed."
+        failure = {
+            "stage": "scoring", "exception_type": type(error).__name__,
+            "message": client.redact_diagnostic(message) if client else message,
+            "fields": getattr(error, "fields", ()),
+            "issues": getattr(error, "validation_issues", ()),
+            "diagnostic": getattr(error, "diagnostic_path", None),
+            "metrics": getattr(error, "metrics", None) or response_metrics,
+        }
+        _save(run_dir / "failure.json", failure)
+        if measured and measured.sent and not (run_dir / "scoring-response.json").exists():
+            _save(run_dir / "scoring-response.json", {"model_response": None, "metrics": failure["metrics"]})
+    decision = scoring.decision if scoring else None
+    stages = (deck.stages if deck else ()) + (
+        StageRecord("scoring", "failed" if failure else "completed", perf_counter() - stage_started,
+                    failure["metrics"] if failure else scoring.metrics,
+                    measured.request_bytes if measured else None, prompt_version="grouped-v5",
+                    api_attempted=bool(measured and measured.sent)),
+    )
     cost = [stage.metrics.cost if stage.metrics else None for stage in stages if stage.api_attempted]
-    review = bool(scoring.decision.review_flags or scoring.decision.missing_information
+    review = bool(failure or (decision and (decision.review_flags or decision.missing_information))
                   or (deck and deck.verification.advisory_error))
     result = V5Screening(run_dir, "screening-v5", profile, deck.verification if deck else None,
-                         scoring, scoring.decision,
+                         scoring, decision,
                          {key: item["weight_percent"] for key, item in rubric["criteria"].items()},
                          stages, sum(cost) if all(item is not None for item in cost) else None,
                          perf_counter() - started + (deck.elapsed_seconds if deck else 0),
-                         "evidence_limited" if review else "complete", review)
+                         "incomplete" if failure else "evidence_limited" if review else "complete",
+                         review, failure)
     _save(run_dir / "result.json", result)
     if progress:
         progress(100, text="Screening result saved")
@@ -143,7 +169,12 @@ def run_v5_screening(
 
 def load_v5_record(content: bytes) -> dict:
     record = json.loads(content)
-    if (not isinstance(record, dict) or record.get("schema_version") != "screening-v5"
-            or not isinstance(record.get("decision"), dict) or not isinstance(record.get("scoring"), dict)):
+    if not isinstance(record, dict) or record.get("schema_version") != "screening-v5":
+        raise ValueError("Choose a saved V5 screening JSON result.")
+    if record.get("assessment_completeness") == "incomplete":
+        if (not isinstance(record.get("failure"), dict) or record.get("scoring") is not None
+                or record.get("decision") is not None):
+            raise ValueError("Invalid incomplete V5 screening record.")
+    elif not isinstance(record.get("decision"), dict) or not isinstance(record.get("scoring"), dict):
         raise ValueError("Choose a saved V5 screening JSON result.")
     return record

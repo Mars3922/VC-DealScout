@@ -80,7 +80,8 @@ def run(deck, directory, workflow='v3'):
                 record["extraction"] = extracted.run_dir / "result.json"
                 form = GroupedApplicationForm(company_name="", items=[], source_record_id=directory.name)
                 result = v5_pipeline.run_v5_screening(form, extracted, config, transport=Wafer("scoring", calls))
-                record.update(screening=result.run_dir / "result.json", status=result.assessment_completeness)
+                record.update(screening=result.run_dir / "result.json", status=result.assessment_completeness,
+                              failure=result.failure)
             else:
                 extracted = pipeline.extract_for_application(deck, config, transport=Wafer("extraction", calls))
                 record["extraction"] = extracted.run_dir / "result.json"
@@ -93,7 +94,7 @@ def run(deck, directory, workflow='v3'):
                       issues=getattr(exc, "validation_issues", ()), diagnostic=getattr(exc, "diagnostic_path", None))
     record["elapsed_seconds"] = perf_counter() - started
     pipeline._save(directory / "trial.json", record)
-    return record["status"] != "failed"
+    return record["status"] not in {"failed", "incomplete"}
 
 def checked_decks(split, names, attestation, workflow='v3'):
     if not names or len(set(names)) != len(names) or any(

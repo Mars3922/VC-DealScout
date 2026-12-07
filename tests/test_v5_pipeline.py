@@ -147,7 +147,8 @@ def test_v5_batch_gate_and_configuration():
         checked_decks("held_out", ["sentinel.pdf"], None, "v5")
 
 
-def test_streamlit_v5_form_screen(local_environment, monkeypatch):
+@pytest.mark.parametrize("bad_response", [False, True])
+def test_streamlit_v5_form_screen(local_environment, monkeypatch, bad_response):
     from pathlib import Path
 
     from streamlit.testing.v1 import AppTest
@@ -157,7 +158,8 @@ def test_streamlit_v5_form_screen(local_environment, monkeypatch):
     calls = []
 
     def screen(form, deck, _ui_config, **kwargs):
-        return run_v5_screening(form, deck, config, transport=api(calls), **kwargs)
+        return run_v5_screening(form, deck, config, transport=api(calls, sector_score=6 if bad_response else None),
+                                **kwargs)
 
     monkeypatch.setattr(v5_ui, "run_v5_screening", screen)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
@@ -165,24 +167,34 @@ def test_streamlit_v5_form_screen(local_environment, monkeypatch):
     app.text_area(key="v5_form_sector_fit_sector").set_value("An enterprise fintech product").run()
     next(button for button in app.button if button.label == "Run V5 screening").click().run()
     assert not app.exception and calls == ["GroupedScoreResponse"]
+    if bad_response:
+        assert any("Incomplete screening" in warning.value for warning in app.warning)
+        assert not app.subheader
+        assert any(expander.label == "Preserved evidence and verification" for expander in app.expander)
+        return
     assert any("25/100" in heading.value for heading in app.subheader)
     assert any("Self-reported form" in item.value for item in app.text)
     assert any("OCR corroboration" in caption.value for caption in app.caption)
 
 
-def test_evaluation_runner_uses_v5_with_mock_transport(local_environment, monkeypatch, tmp_path):
+@pytest.mark.parametrize("bad_response", [False, True])
+def test_evaluation_runner_uses_v5_with_mock_transport(local_environment, monkeypatch, tmp_path, bad_response):
     from dataclasses import replace
+    from pathlib import Path
     from evaluation import run as runner
 
     pdf, config = local_environment
     requests = []
     monkeypatch.setattr(runner.pipeline, "PipelineConfig", lambda **kwargs: replace(config, **kwargs))
-    monkeypatch.setattr(runner, "Wafer", lambda stage, calls: api(requests))
+    monkeypatch.setattr(runner, "Wafer", lambda stage, calls: api(requests, sector_score=6 if bad_response else None))
     out = tmp_path / "trial"
-    assert runner.run(pdf, out, "v5")
+    assert runner.run(pdf, out, "v5") is not bad_response
     manifest = json.loads((out / "trial.json").read_bytes())
     assert manifest["configuration"]["workflow"] == "v5"
-    assert manifest["status"] == "evidence_limited"
+    assert manifest["status"] == ("incomplete" if bad_response else "evidence_limited")
+    if bad_response:
+        assert manifest["failure"]["issues"][0]["path"] == ["sector_fit", "score"]
+        assert load_v5_record(Path(manifest["screening"]).read_bytes())["decision"] is None
     assert requests == ["GroupedDeckExtractionDraft", "GroupedScoreResponse"]
 
 
@@ -202,3 +214,56 @@ def test_individual_confirmation_is_serialized_without_overwriting_form(local_en
     assert row["form"]["value"] == "Hospitals only." and not row["form_selected"]
     assert row["deck"][0]["action"]["action"] == "use_deck"
     assert record["scoring"]["scores"]["sector_fit"]["sources"][selected]["human_confirmed"]
+
+@pytest.mark.parametrize("defect", ["interpretation", "invalid_json", "truncated", "timeout"])
+def test_scoring_failure_preserves_verified_evidence_and_audit(local_environment, defect):
+    pdf, config = local_environment
+    calls = []
+    deck = extract_v5_application_deck(pdf, config, transport=api(calls))
+
+    def fail(request):
+        assert json.loads(request.content)["max_tokens"] == 4096
+        calls.append("scoring attempt")
+        if defect == "timeout":
+            raise httpx.ReadTimeout("mock-key", request=request)
+        response = api([]).handle_request(request).json()
+        choice = response["choices"][0]
+        choice.update(finish_reason="stop", native_finish_reason="stop")
+        output = json.loads(choice["message"]["content"])
+        output["sector_fit"]["rubric_interpretation"] = {
+            "statement": "mock-key", "evidence_ids": ["unselected"],
+        }
+        raw = json.dumps(output)
+        if defect != "interpretation":
+            raw = raw[:raw.index("unselected")]
+        if defect == "truncated":
+            choice.update(finish_reason="length", native_finish_reason="MAX_TOKENS")
+        choice["message"]["content"] = raw
+        return httpx.Response(200, json=response)
+
+    result = run_v5_screening(make_form(), deck, config, transport=httpx.MockTransport(fail))
+    assert calls == ["GroupedDeckExtractionDraft", "scoring attempt"]
+    assert result.assessment_completeness == "incomplete"
+    assert result.human_review_required and result.scoring is result.decision is None
+    assert result.verification is deck.verification and any(slot.deck for slot in result.profile.slots)
+    assert result.stages[-1].status == "failed"
+    assert result.stages[-1].api_attempted
+    record = load_v5_record((result.run_dir / "result.json").read_bytes())
+    audit = json.loads((result.run_dir / "scoring-response.json").read_bytes())
+    context = json.loads((result.run_dir / "scoring-context.json").read_bytes())
+    assert context["criterion_inputs"]["sector_fit"]["evidence_ids"]
+    assert audit["metrics"]["duration_seconds"] >= 0
+    assert record["failure"]["metrics"]["output_token_limit"] == 4096
+    assert "mock-key" not in json.dumps([audit, record["failure"]])
+    if defect == "timeout":
+        assert audit["model_response"] is None and result.total_api_cost is None
+    else:
+        assert "[REDACTED]" in audit["model_response"]
+        assert audit["metrics"]["input_tokens"] == 20
+        assert result.total_api_cost == pytest.approx(.0004)
+    if defect == "interpretation":
+        assert record["failure"]["fields"] == ["sector_fit.rubric_interpretation.evidence_ids"]
+    elif defect in {"invalid_json", "truncated"}:
+        assert any(issue["code"] == "json_invalid" for issue in record["failure"]["issues"])
+    if defect == "truncated":
+        assert audit["metrics"]["native_finish_reason"] == "MAX_TOKENS"

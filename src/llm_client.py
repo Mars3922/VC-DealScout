@@ -149,13 +149,15 @@ class OpenRouterClient:
         max_tokens: int = 512,
         reasoning_effort: str | None = None,
         parse_response: Callable[[str], _Schema] | None = None,
+        observe_response: Callable[[str | None, RequestMetrics], None] | None = None,
     ) -> Completion[_Schema]:
-        result = self._request(prompt, slides, max_tokens, schema, reasoning_effort=reasoning_effort)
+        result = self._request(prompt, slides, max_tokens, schema, reasoning_effort=reasoning_effort,
+                               observe_response=observe_response)
         try:
             parsed = (parse_response(result.content) if parse_response else
                       schema.model_validate_json(result.content, strict=True, extra="forbid"))
         except ValidationError as error:
-            issues = self._validation_issues(schema, error)
+            issues = self._validation_issues(schema, error, detailed=observe_response is not None)
             raise self._invalid_completion(
                 "OpenRouter returned invalid JSON or JSON that does not match the schema.",
                 replace(result.metrics, exception_type=type(error).__name__),
@@ -177,6 +179,7 @@ class OpenRouterClient:
         schema: type[BaseModel] | None = None,
         *,
         reasoning_effort: str | None = None,
+        observe_response: Callable[[str | None, RequestMetrics], None] | None = None,
     ) -> Completion[str]:
         if type(max_tokens) is not int or max_tokens < 1:
             raise ValueError("max_tokens must be a positive integer.")
@@ -226,6 +229,8 @@ class OpenRouterClient:
         choice = _first_choice(data)
         message = choice.get("message")
         reply = message.get("content") if isinstance(message, dict) else None
+        if observe_response:
+            observe_response(self._redact(reply) if isinstance(reply, str) else None, metrics)
         if data.get("error") or choice.get("error") or metrics.finish_reason == "error":
             raise OpenRouterError("OpenRouter reported a completion error.", metrics)
         if metrics.finish_reason == "length":
@@ -236,7 +241,7 @@ class OpenRouterClient:
                     try:
                         schema.model_validate_json(reply, strict=True, extra="forbid")
                     except ValidationError as error:
-                        issues += self._validation_issues(schema, error)
+                        issues += self._validation_issues(schema, error, detailed=observe_response is not None)
                 raise self._invalid_completion(
                     "OpenRouter reached the output token limit.", metrics, schema, reply, issues,
                 ) from None
@@ -250,13 +255,19 @@ class OpenRouterClient:
             raise OpenRouterError("OpenRouter returned no completion text.", metrics)
         return Completion(reply, metrics)
 
+    def redact_diagnostic(self, text: str) -> str:
+        """Remove known credentials and credential patterns before local persistence."""
+        return self._redact(text)
+
     def _redact(self, text: str) -> str:
         for secret in sorted({self._key, *self._secrets}, key=len, reverse=True):
             text = text.replace(secret, "[REDACTED]")
             text = text.replace(json.dumps(secret)[1:-1], "[REDACTED]")
         return _CREDENTIAL.sub("[REDACTED CREDENTIAL]", text)
 
-    def _validation_issues(self, schema: type[BaseModel], error: ValidationError) -> tuple[ValidationIssue, ...]:
+    def _validation_issues(
+        self, schema: type[BaseModel], error: ValidationError, *, detailed: bool = False,
+    ) -> tuple[ValidationIssue, ...]:
         root = schema.model_json_schema()
         issues = []
         for row in error.errors(include_url=False, include_context=False, include_input=False):
@@ -272,6 +283,8 @@ class OpenRouterClient:
                     "Value error, A fact has a null value exactly when it is missing.",
                 }
                 message = row["msg"] if row["msg"] in known else "A cross-field validation rule failed."
+            if detailed:
+                message = self._redact(row["msg"])
             issues.append(ValidationIssue(code, path, _expected_at(root, location, code), message))
         return tuple(issues)
 

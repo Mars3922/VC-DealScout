@@ -178,6 +178,24 @@
 
 **Caveat.** These are offline replays of already generated responses. They produced no new scores or verdicts. The prompts now explicitly ask for useful deck-grounded inferences and contextual Traction and Sector Fit reasoning, but these changes still need live testing. The original batch and human benchmark remain intact.
 
+### Final tuning batch · Completion and evidence integrity
+
+**Key message.** The final tuning batch produced richer extraction and more explicit inferences, but only two usable scores in five attempts. The earlier batch completed all five.
+
+**Evidence and visual.** Show a two-stage funnel for completed extraction and completed scoring, with three visibly failed scoring stages. On the same two decks, 6/10 criterion scores and 1/2 verdicts matched both before and after. Use Front's synthetic quote wrapper around −3% churn as the example of a previously passed safeguard failing on a new wording variant. Twelve raw inferences became nine retained, and none contributed to a completed score. [Final report](results/v5-final-five-1ebd4d84da/FINAL_TUNING_REPORT.md)
+
+**Caveat.** The three validation failures lack final scoring responses and telemetry. The available-score subset cannot support an all-deck accuracy improvement. The recorded runtime excludes human review. No freeze or held-out run occurred.
+
+### Stabilization · Preserve evidence when scoring fails
+
+**Key message.** A screening failure should be auditable and should preserve usable evidence for human review.
+
+**Why it matters.** Three of five final tuning runs reached scoring and failed. The earlier batch finished all five. The available failure records cannot identify which validation rule fired. V5 now saves sanitized response text, telemetry and validation context and shows an incomplete result without a score or verdict.
+
+**Evidence and demo.** Show the incomplete memo from a mocked scoring failure alongside the archived Front slide 9 replay. The replay restores the potential contradiction for negative 3% versus approximately 3% monthly user churn. It preserves the original claim and withholds it from scoring, leaving 23 other eligible items. An unrelated or ambiguous OCR reading does not trigger a contradiction. [Final tuning report](results/v5-final-five-1ebd4d84da/FINAL_TUNING_REPORT.md) · [Mocked failure tests](tests/test_v5_pipeline.py) · [Archived replay and controls](tests/test_grouped_normalization.py)
+
+**Caveat.** All 234 tests passed offline. The OCR replay still leaves 11 numerical readings insufficient, including ARR and MRR growth. The replay produced no scores, and live scoring reliability remains unmeasured after the fix.
+
 ## Update before presentation
 
 - Add V5 only after approval and implementation. Show the rubric change that materially affects a case, with an example and a source.

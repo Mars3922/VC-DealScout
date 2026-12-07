@@ -131,6 +131,24 @@ def verify_grouped_numerical_claims(
     return _verify_claims(path, list(claims.items()))
 
 
+_REPORTED_PAIR = re.compile(r'\s*Reported\s+["“]([^"”]+)["”]\s+of\s+["“]([^"”]+)["”]\s*\.?\s*',
+                            re.IGNORECASE)
+
+
+def _source_parts(claim: NumericalClaim | GroupedNumericalClaim) -> tuple[str, ...]:
+    """Construct a comparison for literal metric/value pairs without changing the source record."""
+    parts = tuple(claim.evidence_components)
+    if not isinstance(claim, GroupedNumericalClaim):
+        return parts
+    if claim.reporting_period and _fold(claim.reporting_period) not in _fold(claim.metric):
+        return parts
+    metric, expression = _fold(claim.metric), _fold(claim.source_expression)
+    if len(parts) == 1 and (pair := _REPORTED_PAIR.fullmatch(parts[0])):
+        if (_fold(pair[1]), _fold(pair[2])) == (metric, expression):
+            return (f"{claim.source_expression} {claim.metric}",)
+    return parts
+
+
 def _verify_claims(
     path: str | Path, claims: list[tuple[str, NumericalClaim | GroupedNumericalClaim]],
 ) -> OCRReport:
@@ -159,19 +177,14 @@ def _verify_claims(
             ))
             continue
         cited = [pages[number] for number in dict.fromkeys(claim.slide_numbers)]
-        match = match_claim(claim.evidence_components, cited)
+        parts = _source_parts(claim)
+        match = match_claim(parts, cited)
         if match["status"] in {"insufficient", "mismatch"}:
-            conflict = potential_contradiction(
-                claim.metric, claim.source_expression, claim.evidence_components, cited,
-            )
-            if not conflict and isinstance(claim, GroupedNumericalClaim) and (
-                any(_fold(part) == _fold(claim.metric) for part in claim.evidence_components)
-                and any(_fold(part) == _fold(claim.source_expression) for part in claim.evidence_components)
-                and (claim.reporting_period is None or _fold(claim.reporting_period) in _fold(claim.metric))
-            ):
-                # Grouped output may supply the name and value as separate literals.
-                # Build the expected comparison only for contradiction detection.
-                # The observed wording must still come from one linked OCR reading.
+            conflict = potential_contradiction(claim.metric, claim.source_expression, parts, cited)
+            if (not conflict and isinstance(claim, GroupedNumericalClaim)
+                    and any(_fold(part) == _fold(claim.metric) for part in parts)
+                    and any(_fold(part) == _fold(claim.source_expression) for part in parts)
+                    and (not claim.reporting_period or _fold(claim.reporting_period) in _fold(claim.metric))):
                 conflict = potential_contradiction(
                     claim.metric, claim.source_expression,
                     [f"{claim.source_expression} {claim.metric}"], cited,

@@ -35,6 +35,13 @@ def render_v5_memo(record):
     decision = record["decision"]
     st.header("Screening memo")
     review = record.get("human_review_required", False)
+    if decision is None:
+        st.warning("Incomplete screening · Human review required")
+        st.text("Scoring failed. Extracted evidence and verification findings are available for review.")
+        with st.expander("Preserved evidence and verification"):
+            st.json({"profile": record["profile"], "verification": record.get("verification")})
+        _render_v5_performance(record)
+        return
     verdict = _label(decision["verdict"])
     st.subheader(f"{_total(decision['total'])}/100 · {verdict}")
     if review:
@@ -92,6 +99,10 @@ def render_v5_memo(record):
                             st.text("Excluded · " + item["item"]["statement"])
                             st.text(record["scoring"]["evidence"]["excluded"][identity])
     st.caption("OCR corroboration indicates a match in the cited material. It does not establish factual truth.")
+    _render_v5_performance(record)
+
+
+def _render_v5_performance(record):
     for stage in record["stages"]:
         metrics = stage.get("metrics") or {}
         st.text(f"{_label(stage['stage'])} · {stage['duration_seconds']:.2f}s"

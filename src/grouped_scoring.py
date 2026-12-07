@@ -332,8 +332,15 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
     return GroupedScoringEvidence(eligible, excluded, criteria, tuple(gaps), tuple(dict.fromkeys(flags)))
 
 
+class GroupedScoreValidationError(ValueError):
+    def __init__(self, message, group, fields):
+        super().__init__(message)
+        self.fields = tuple(f"{group}.{field}" for field in fields)
+
+
 def score_grouped_profile(
     profile: GroupedProfile, client: OpenRouterClient, *, rubric_path: str | Path = _RUBRIC,
+    observe_response=None, record_context=None,
 ) -> GroupedScoringResult:
     """Make one text scoring call and apply the versioned verdict rule locally."""
     rubric = load_v5_rubric(rubric_path)
@@ -344,35 +351,47 @@ def score_grouped_profile(
     prompt = _PROMPT.read_text(encoding="utf-8-sig") + "\n\nScoring packet:\n" + dumps(
         packet, ensure_ascii=False, default=lambda value: value.isoformat() if isinstance(value, date) else value.model_dump(mode="json")
     )
-    response = client.complete_structured(prompt, GroupedScoreResponse, max_tokens=4096, reasoning_effort="none")
+    if record_context:
+        record_context({"output_token_limit": 4096, "criterion_inputs": packet["criterion_inputs"]})
+    options = {"observe_response": observe_response} if observe_response else {}
+    response = client.complete_structured(prompt, GroupedScoreResponse, max_tokens=4096,
+                                          reasoning_effort="none", **options)
     result = {}
     flags = list(evidence.review_flags)
     for group, proposed in response.content:
         bound = evidence.criteria[group]
         ids = tuple(proposed.evidence_ids)
-        if (not set(ids) <= set(bound.evidence_ids)
-                or bool(ids) != (bound.coverage == "supported")
-                or proposed.score > bound.maximum
-                or (bound.exact is not None and proposed.score != bound.exact)):
-            raise ValueError(f"Invalid V5 score or evidence selection for {group}.")
+        invalid_fields = []
+        if not set(ids) <= set(bound.evidence_ids) or bool(ids) != (bound.coverage == "supported"):
+            invalid_fields.append("evidence_ids")
+        if proposed.score > bound.maximum or (bound.exact is not None and proposed.score != bound.exact):
+            invalid_fields.append("score")
+        if invalid_fields:
+            raise GroupedScoreValidationError(
+                f"Invalid V5 score or evidence selection for {group}.", group, invalid_fields)
         interpretation = proposed.rubric_interpretation
         if interpretation is not None and (
             not interpretation.evidence_ids
             or len(interpretation.evidence_ids) != len(set(interpretation.evidence_ids))
             or not set(interpretation.evidence_ids) <= set(ids)
         ):
-            raise ValueError(f"Rubric interpretation for {group} must cite selected eligible evidence.")
+            raise GroupedScoreValidationError(
+                f"Rubric interpretation for {group} must cite selected eligible evidence.", group, ("rubric_interpretation.evidence_ids",))
         chosen = [evidence.eligible[key] for key in ids]
         if group == "traction" and chosen and all(_cumulative_only(item) for item in chosen) and (
             proposed.score > rubric["policy"]["traction"]["cumulative_users_only_maximum"]
         ):
-            raise ValueError("A high traction score cannot cite only cumulative users.")
+            raise GroupedScoreValidationError(
+                "A high traction score cannot cite only cumulative users.", group, ("score", "evidence_ids"))
         if group == "team" and proposed.score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
-            raise ValueError("Team 5 must cite relevant experience and track-record evidence.")
+            raise GroupedScoreValidationError(
+                "Team 5 must cite relevant experience and track-record evidence.", group, ("score", "evidence_ids"))
         if group == "market_focus" and str(proposed.score) not in rubric["criteria"][group]["anchors"]:
-            raise ValueError("Market Focus must use a confirmed market anchor.")
+            raise GroupedScoreValidationError(
+                "Market Focus must use a confirmed market anchor.", group, ("score",))
         if bound.anchor_evidence_ids and not set(ids).intersection(bound.anchor_evidence_ids):
-            raise ValueError("The market-focus score must cite evidence for its applicable anchor.")
+            raise GroupedScoreValidationError(
+                "The market-focus score must cite evidence for its applicable anchor.", group, ("evidence_ids",))
         inferred = tuple(item.evidence_id for item in chosen if item.basis == "inferred")
         rationale = proposed.rationale
         if interpretation:

@@ -159,3 +159,74 @@ def test_wire_quarantines_unanchored_or_ambiguous_amounts_and_extra_interpretati
     checked = normalize_grouped_response(json.dumps(raw), 2, allow_legacy=False)
     assert not checked.extraction.groups.traction.items
     assert any(item.ref == "volume" for item in checked.quarantined)
+
+
+def test_archived_final_front_wrapped_churn_is_withheld(monkeypatch):
+    from src.extractor import GroupedExtractionResult
+    from src.grouped_merge import GroupedApplicationForm, merge_grouped_profile
+    from src.grouped_scoring import load_v5_rubric, prepare_grouped_scoring
+    from src.grouped_verification import verify_grouped_evidence
+    from src.llm_client import RequestMetrics
+
+    trial_dir = (Path(__file__).resolve().parents[1]
+                 / "results/v5-final-five-1ebd4d84da/frontapp/run-1")
+    if not trial_dir.is_dir():
+        pytest.skip("Private archived tuning records are unavailable.")
+    trial = json.loads((trial_dir / "trial.json").read_bytes())
+    deck_dir = trial_dir / Path(trial["extraction"]).parent.name
+    deck = json.loads((deck_dir / "result.json").read_bytes())
+    saved = deck["extraction"]
+    raw = (deck_dir / "raw-model-response.txt").read_bytes()
+    checked = normalize_grouped_response(raw.decode("utf-8-sig"), saved["slide_count"])
+    identity = build_evidence_index(checked.extraction, saved["source_record_id"])
+    extraction = GroupedExtractionResult(
+        checked.extraction, saved["source_record_id"], identity, RequestMetrics(**saved["metrics"]),
+        saved["slide_count"], saved["estimated_request_bytes"],
+    )
+    churn = next(item for item in checked.extraction.groups.traction.items
+                 if getattr(item, "numerical_claim", None) and item.numerical_claim.metric == "monthly user churn")
+    assert list(churn.numerical_claim.evidence_components) == ['Reported "monthly user churn" of "-3%"']
+    churn_id = identity[churn.ref].evidence_id
+    pages = deck["verification"]["ocr"]["pages"]
+    monkeypatch.setattr("src.ocr_evidence._read_pages", lambda _, numbers: {
+        number: pages[str(number)] for number in numbers if str(number) in pages
+    })
+    verified = verify_grouped_evidence("unused.pdf", extraction)
+    match = next(finding for finding in verified.ocr.findings if finding.field == churn_id)
+    assert match.status == "potential_contradiction" and "sign" in match.reason
+    assert not verified.items[churn_id].eligible
+    profile = merge_grouped_profile(
+        GroupedApplicationForm(company_name="", items=[], source_record_id="offline-front"), extraction, verified,
+    )
+    projection = prepare_grouped_scoring(profile, load_v5_rubric())
+    assert churn_id in projection.excluded and churn_id not in projection.eligible
+    assert any(item.source.group == "traction" for item in projection.eligible.values())
+    assert (deck_dir / "raw-model-response.txt").read_bytes() == raw
+
+
+@pytest.mark.parametrize(("context", "observations", "expected"), [
+    ('Reported “monthly user churn” of “-3%”', ["~3% monthly user churn"], "potential_contradiction"),
+    ('Reported "monthly user churn" of "-3%"', ["~3% annual user churn"], "insufficient"),
+    ('Reported "monthly user churn" of "-3%"', ["~3% monthly user churn", "-4% monthly user churn"], "ambiguous"),
+])
+def test_wrapped_numeric_literal_still_requires_reliable_ocr_association(monkeypatch, context, observations, expected):
+    from src.ocr_evidence import verify_grouped_numerical_claims
+
+    data = example()
+    numeric = data["groups"]["traction"]["items"][0]["numerical_claim"]
+    numeric.update(metric="monthly user churn", magnitude="3", sign="negative", currency=None,
+                   scale=None, unit="percent", reporting_period="monthly", time_basis="actual",
+                   source_expression="-3%", evidence_components=[context])
+    checked = normalize_grouped_response(json.dumps(data), 2)
+    claim = checked.extraction.groups.traction.items[0].numerical_claim
+    blocks = [
+        {"text": line, "confidence": .99,
+         "box_px": [[0, i * 20], [90, i * 20], [90, i * 20 + 10], [0, i * 20 + 10]]}
+        for i, line in enumerate(observations)
+    ]
+    monkeypatch.setattr("src.ocr_evidence._read_pages", lambda *_: {
+        2: {"deck": "test", "slide": 2, "width": 100, "height": 100, "blocks": blocks}
+    })
+    result = verify_grouped_numerical_claims("unused.pdf", {"id": claim})
+    assert result.findings[0].status == expected
+    assert list(claim.evidence_components) == [context]
