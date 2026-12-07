@@ -104,6 +104,54 @@
 
 **Caveat.** Report the 166 offline tests as integration evidence. Live V5 scoring and held-out accuracy are still pending. Label provisional policy settings explicitly.
 
+### First live V5 trial · a guardrail caught a broken evidence link
+
+**Key message.** The first Front V5 request returned JSON, but a customer-segment inference cited an ID that did not exist. The pipeline withheld a verdict.
+
+**Why it matters.** Strict structure can expose evidence-linking failures before scoring. It can also reduce completion rates when a model returns otherwise usable evidence.
+
+**Evidence and visual.** Draw the inferred claim with two valid premise links and one broken link. The request used 14,365 input and 4,296 output tokens, cost $0.0027846395 and stopped the workflow after extraction. [Front V5 tuning report](results/front-v5-89f071aa95c4/front-v5-report.md)
+
+**Caveat.** Raw ARR and MRR text was present, and the earlier churn sign error recurred. The draft never passed validation. No OCR, V5 score or verdict exists for this run. Keep it separate from the saved V3 score and from held-out accuracy.
+
+### Follow-up · Evidence recovery without repairing the model's claim
+
+**Key message.** The exact same rejected response can yield a strict extraction by quarantining invalid items while preserving independent evidence.
+
+**Why it matters.** The first live failure exposed a trade-off between evidence integrity and completion. Item-level recovery keeps that integrity check while avoiding an all-or-nothing rejection.
+
+**Evidence and visual.** Show the offline waterfall: 29 raw items, 13 quarantined, 16 retained, then one churn contradiction withheld by OCR, leaving 15 items eligible for scoring preparation. Meaningful ARR, MRR and fundraising claims remained withheld because their structured metadata did not support safe normalization. [Replay summary](results/front-v5-offline-replay-1f36f15d0a/summary.json)
+
+**Caveat.** This is an offline replay with local OCR. No new model output, score or verdict. The recovery layer improves availability of valid independent evidence from this saved draft. It does not establish model accuracy or general numerical recovery.
+
+### Follow-up · Separate source quotations from numerical interpretation
+
+**Key message.** Have the model identify and quote the number and its context. Use Python to parse the literal magnitude, sign, scale and units it can establish.
+
+**Why it matters.** A redundant model-produced field can reject a good quote. The revised schema keeps the source evidence and its limits explicit.
+
+**Evidence and visual.** Show two offline waterfalls from the same 29-item Front draft: 16 retained and 15 eligible before the change, then 25 retained and 20 eligible. Use $3.1M seed as a recovered example. Show the $120,000 MRR endpoint as a counterexample that remains withheld. [Comparison and audit](results/front-v5-literal-replay-80968fb572/summary.json)
+
+**Caveat.** No new live extraction or score. OCR matched four forecast cells without establishing forecast context, and the items stayed out of historical scoring. More retained items do not establish greater accuracy.
+
+### Fresh live V5 example · Valid IDs can still carry weak claims
+
+**Key message.** The revised pipeline completed, while the Traction rationale still treated chart-axis ticks as observations. Evidence ID validation and semantic support are separate.
+
+**Evidence and visual.** Show slide 8 with the two top axis labels, the final data marks, and the correctly stated 5.4× MRR growth beneath the chart. V5 returned 67/100 Ask for more at $0.0029464018 and 40.32 seconds. The growth claim was quarantined, churn was withheld, and the forecasts were excluded. [Live run and evidence audit](results/front-v5-literal-live-7531e1cb87/front-v5-live-report.md)
+
+**Caveat.** One tuning run with provisional evidence. The earlier V3 verdict of 65/100 Pass used a different evidence projection, a different market policy and a lower Sector Fit score. The observed difference does not establish improved investment accuracy.
+
+### Follow-up · Chart context and the independent Front benchmark
+
+**Key message.** The same archived response can retain the real 5.4× MRR growth statement while withholding two chart-axis ticks. Recovery into the scoring packet depends on source context, and Team 5 needs cited experience and track record.
+
+**Why it matters.** The reviewer can separate a quantitative result from a chart reference and challenge an attractive score supported only by role titles or access to talent.
+
+**Evidence and visual.** Use slide 8 and the offline replay to show the two withheld ticks and recovered caption. The previous live V5 result was 67 Ask for more, versus Aziz's workbook result of 87 Advance in 11 minutes. The corrected replay produced no new score. [Final replay](results/front-v5-chart-replay-b148d5f5db/final-policy-summary.json) · [Local benchmark](results/tuning-human-benchmarks/assessment.json)
+
+**Caveat.** The chart safeguard is conservative and uses OCR geometry. The workbook contains the five criterion judgments and timings, but no original eight-fact answers. It retains the prior missing-information cap. Keep assessor minutes separate from model latency and reviewer time.
+
 ## Update before presentation
 
 - Add V5 only after approval and implementation. Show the rubric change that materially affects a case, with an example and a source.

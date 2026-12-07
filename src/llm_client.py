@@ -1,7 +1,7 @@
 """Manage OpenRouter configuration, multimodal requests, and usage metadata."""
 
 from base64 import b64encode
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
@@ -148,16 +148,24 @@ class OpenRouterClient:
         slides: Sequence[Slide] = (),
         max_tokens: int = 512,
         reasoning_effort: str | None = None,
+        parse_response: Callable[[str], _Schema] | None = None,
     ) -> Completion[_Schema]:
         result = self._request(prompt, slides, max_tokens, schema, reasoning_effort=reasoning_effort)
         try:
-            parsed = schema.model_validate_json(result.content, strict=True, extra="forbid")
+            parsed = (parse_response(result.content) if parse_response else
+                      schema.model_validate_json(result.content, strict=True, extra="forbid"))
         except ValidationError as error:
             issues = self._validation_issues(schema, error)
             raise self._invalid_completion(
                 "OpenRouter returned invalid JSON or JSON that does not match the schema.",
                 replace(result.metrics, exception_type=type(error).__name__),
                 schema, result.content, issues,
+            ) from None
+        except ValueError as error:
+            raise self._invalid_completion(
+                "OpenRouter response could not be validated.",
+                replace(result.metrics, exception_type=type(error).__name__), schema, result.content,
+                (ValidationIssue("response_validation", (), "object", "Response normalization failed."),),
             ) from None
         return Completion(parsed, result.metrics)
 

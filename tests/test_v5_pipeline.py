@@ -9,7 +9,7 @@ from evaluation.run import checked_decks, configuration
 from src.grouped_merge import EvidenceAction, GroupedApplicationForm, GroupedFormItem, merge_grouped_profile
 from src.pipeline import PipelineConfig
 from src.v5_pipeline import extract_v5_application_deck, load_v5_record, run_v5_screening
-from test_grouped_extraction import grouped_output
+from test_grouped_extraction import as_wire, grouped_output
 
 
 @pytest.fixture
@@ -33,7 +33,7 @@ def pipeline_output():
     result = grouped_output()
     claim = result["groups"]["traction"]["items"][0]["numerical_claim"]
     claim["evidence_components"] = ["FY 2025 transaction volume $5M"]
-    return result
+    return as_wire(result)
 
 
 def api(calls, *, sector_score=None, full=False):
@@ -44,7 +44,7 @@ def api(calls, *, sector_score=None, full=False):
         assert data["provider"]["allow_fallbacks"] is False
         schema = data["response_format"]["json_schema"]["name"]
         calls.append(schema)
-        if schema == "GroupedDeckExtraction":
+        if schema == "GroupedDeckExtractionDraft":
             result = pipeline_output()
             if full:
                 for group, slot in (("stage_and_round", "current_round"), ("team", "experience"),
@@ -53,6 +53,11 @@ def api(calls, *, sector_score=None, full=False):
                         "basis": "explicit", "ref": "ref-" + group, "slot": slot, "statement": "Evidence on deck",
                         "slide_numbers": [1], "numerical_claim": None,
                     }]}
+                result["groups"]["team"]["items"].append({
+                    "basis": "explicit", "ref": "ref-track", "slot": "track_record",
+                    "statement": "The CTO shipped billing products and the CEO grew sales.",
+                    "slide_numbers": [1], "numerical_claim": None,
+                })
         elif schema == "GroupedScoreResponse":
             packet = json.loads(data["messages"][0]["content"].split("\nScoring packet:\n")[1])
             result = {}
@@ -93,14 +98,16 @@ def test_workflows_and_saved_replay(local_environment, workflow):
         assert slot.deck[0].conflict and slot.form_selected
         actions = (EvidenceAction("keep_form", slot.deck[0].identity.evidence_id, slot.form.evidence_id),)
     result = run_v5_screening(form, deck, config, actions=actions, transport=api(calls))
-    assert calls == (["GroupedDeckExtraction"] if deck else []) + ["GroupedScoreResponse"]
+    assert calls == (["GroupedDeckExtractionDraft"] if deck else []) + ["GroupedScoreResponse"]
     record = load_v5_record((result.run_dir / "result.json").read_bytes())
     assert record["decision"]["verdict"] == "pass"
     assert result.total_api_cost == pytest.approx(.0004 if deck else .0002)
     assert result.elapsed_seconds >= 0
     if deck:
         extracted = json.loads((deck.run_dir / "result.json").read_bytes())
-        assert extracted["extraction"]["extracted"]["groups"] == pipeline_output()["groups"]
+        assert json.loads((deck.run_dir / "raw-model-response.txt").read_text(encoding="utf8")) == pipeline_output()
+        assert not extracted["extraction"]["quarantined"]
+        assert extracted["extraction"]["extracted"]["groups"]["traction"]["items"][0]["ref"] == "volume"
         assert result.scoring.scores["traction"].score == 5
         segment_id = deck.extraction.evidence_index["segment"].evidence_id
         assert (segment_id in result.scoring.evidence.eligible) == (workflow == "deck-only")
@@ -128,7 +135,7 @@ def test_boundary_and_sector_override_through_integrated_path(local_environment)
     result = run_v5_screening(make_form(), deck, config, transport=api(calls, sector_score=1))
     assert result.decision.total == 80 and result.decision.threshold_verdict == "advance"
     assert result.decision.verdict == "pass" and result.decision.override_reasons
-    assert calls == ["GroupedDeckExtraction", "GroupedScoreResponse"]
+    assert calls == ["GroupedDeckExtractionDraft", "GroupedScoreResponse"]
 
 
 def test_v5_batch_gate_and_configuration():
@@ -176,7 +183,7 @@ def test_evaluation_runner_uses_v5_with_mock_transport(local_environment, monkey
     manifest = json.loads((out / "trial.json").read_bytes())
     assert manifest["configuration"]["workflow"] == "v5"
     assert manifest["status"] == "evidence_limited"
-    assert requests == ["GroupedDeckExtraction", "GroupedScoreResponse"]
+    assert requests == ["GroupedDeckExtractionDraft", "GroupedScoreResponse"]
 
 
 def test_individual_confirmation_is_serialized_without_overwriting_form(local_environment):

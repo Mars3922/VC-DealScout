@@ -11,6 +11,7 @@ from pydantic import model_validator
 
 from .decision import Decision, calculate_decision, load_rubric
 from .grouped_evidence import GROUP_SLOTS, ExplicitDeckItem, GroupedModel, GroupedNumericalClaim, InferredDeckItem
+from .grouped_normalization import _number_fingerprints
 from .grouped_merge import GroupedProfile, GroupName
 from .llm_client import OpenRouterClient, RequestMetrics
 from .schemas import CriterionScoreValue, NonEmptyText
@@ -136,11 +137,35 @@ def _exclusion(group, slot, statement, number):
     if group == "traction" and (slot == "forecast" or (number and number.time_basis == "forecast")
                                 or _FORECAST_START.search(statement)):
         return "Forecast excluded from actual traction."
+    if group == "stage_and_round" and number and number.time_basis == "forecast":
+        return "A forecast is not current financing evidence."
+    if group == "traction" and number and number.time_basis == "unspecified":
+        return "An unspecified time basis cannot establish actual traction."
     if group == "market_focus" and slot not in _MARKET_SLOTS:
         return "Founding or registration context does not establish target market."
     if group == "team" and slot == "advisors":
         return "Advisor count or presence alone does not establish team qualifications."
     return None
+
+
+_TEAM_NETWORK = re.compile(r"\b(?:access to|hiring pipeline|pool of|can recruit)\b", re.I)
+
+
+def _team_top_anchor_possible(items):
+    relevant = [item for item in items if not _TEAM_NETWORK.search(item.statement)]
+    return (
+        any(item.source.slot == "experience" for item in relevant)
+        and any(item.source.slot == "track_record" for item in relevant)
+    )
+
+
+def _numeric_scoring_view(number):
+    """Keep the selected measurement distinct from side figures in source prose."""
+    stated = _number_fingerprints(number.source_expression)
+    quotes = [part for part in number.evidence_components if _number_fingerprints(part) <= stated]
+    period = f", {number.reporting_period}" if number.reporting_period else ""
+    description = f"{number.metric}: {number.source_expression} ({number.time_basis}{period})."
+    return description, number.model_copy(update={"evidence_components": quotes})
 
 
 def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedScoringEvidence:
@@ -149,6 +174,8 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
     observed = set()
     gaps = []
     flags = []
+    if profile.original_extraction and profile.original_extraction.quarantined:
+        flags.append(f"Extraction quarantined {len(profile.original_extraction.quarantined)} invalid evidence or metadata records.")
     form_target = next((slot.form.value for slot in profile.slots
                         if slot.group == "market_focus" and slot.slot == "target_market"
                         and slot.form_selected and slot.form and slot.form.value.casefold() not in _MISSING_VALUE), None)
@@ -187,7 +214,10 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
                                      tuple(identity.source.slide_numbers),
                                      tuple(identity.numerical_source.slide_numbers) if identity.numerical_source else (),
                                      candidate.confirmed)
-            eligible[key] = ScoringItem(key, item.basis, item.statement, source, number, tuple(identity.premise_ids),
+            statement = item.statement
+            if number:
+                statement, number = _numeric_scoring_view(number)
+            eligible[key] = ScoringItem(key, item.basis, statement, source, number, tuple(identity.premise_ids),
                                         item.rationale if isinstance(item, InferredDeckItem) else None,
                                         candidate.review.review_required or not candidate.confirmed)
     for key, item in tuple(eligible.items()):
@@ -209,6 +239,9 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
         elif group == "traction" and all(_cumulative_only(item) for item in items):
             maximum = rubric["policy"][group]["cumulative_users_only_maximum"]
             note = "Provisional cumulative-user-only maximum."
+        elif group == "team" and not _team_top_anchor_possible(items):
+            maximum = rubric["scoring"]["maximum"] - 1
+            note = "The top Team anchor requires relevant experience and a cited track record."
         elif group == "market_focus" and any(_GLOBAL.search(item.statement) for item in items) and not any(
             _US.search(item.statement) for item in items
         ):
@@ -246,6 +279,8 @@ def score_grouped_profile(
             proposed.score > rubric["policy"]["traction"]["cumulative_users_only_maximum"]
         ):
             raise ValueError("A high traction score cannot cite only cumulative users.")
+        if group == "team" and proposed.score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
+            raise ValueError("Team 5 must cite relevant experience and track-record evidence.")
         if group == "market_focus" and bound.policy_note and not any(_GLOBAL.search(item.statement) for item in chosen):
             raise ValueError("The global-market anchor must cite evidence of global market focus.")
         inferred = tuple(item.evidence_id for item in chosen if item.basis == "inferred")

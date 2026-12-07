@@ -23,20 +23,29 @@ class GroupedModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class GroupedNumericalClaim(GroupedModel):
+class LiteralNumericalEvidence(GroupedModel):
+    """Model-supplied quotation and its evidence context."""
+
     metric: NonEmptyText
-    magnitude: Annotated[str, StringConstraints(pattern=r"^\d+(?:\.\d+)?$")]
-    sign: Literal["unsigned", "positive", "negative"]
-    approximation: Literal["~", "≈", "about", "approximately"] | None
-    currency: NonEmptyText | None
-    scale: NonEmptyText | None
-    unit: NonEmptyText | None
     reporting_period: NonEmptyText | None
     time_basis: Literal["actual", "forecast", "unspecified"]
     source_expression: NonEmptyText
     evidence_components: Annotated[list[NonEmptyText], Field(min_length=1, max_length=6)]
     slide_numbers: Citations
     please_verify: bool
+    source_kind: Literal["text", "chart_data_label", "chart_estimate", "axis_tick", "unspecified"] = "unspecified"
+
+
+class GroupedNumericalClaim(LiteralNumericalEvidence):
+    """Strict internal projection after deterministic parsing."""
+
+    magnitude: Annotated[str, StringConstraints(pattern=r"^\d+(?:\.\d+)?$")]
+    sign: Literal["unsigned", "positive", "negative"]
+    approximation: Literal["~", "≈", "about", "approximately"] | None
+    currency: NonEmptyText | None
+    scale: NonEmptyText | None
+    unit: NonEmptyText | None
+    limitations: tuple[str, ...] = ()
 
 
 class ExplicitDeckItem(GroupedModel):
@@ -80,8 +89,32 @@ class EvidenceGroups(GroupedModel):
     market_focus: EvidenceGroup
 
 
+class DraftExplicitItem(ExplicitDeckItem):
+    numerical_claim: LiteralNumericalEvidence | None
+
+
+class DraftEvidenceGroup(EvidenceGroup):
+    items: list[DraftExplicitItem | InferredDeckItem]
+
+
+class DraftEvidenceGroups(GroupedModel):
+    sector_fit: DraftEvidenceGroup
+    stage_and_round: DraftEvidenceGroup
+    traction: DraftEvidenceGroup
+    team: DraftEvidenceGroup
+    market_focus: DraftEvidenceGroup
+
+
+class GroupedDeckExtractionDraft(GroupedModel):
+    """Wire schema. The model supplies citations and literal source evidence only."""
+
+    company_name: ExtractedFact
+    company_description: ExtractedFact
+    groups: DraftEvidenceGroups
+
+
 class GroupedDeckExtraction(GroupedModel):
-    """Provider response. Contains no trusted IDs or verification judgments."""
+    """Normalized extraction, before identity assignment and verification."""
 
     company_name: ExtractedFact
     company_description: ExtractedFact

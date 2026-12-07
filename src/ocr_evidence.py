@@ -110,7 +110,10 @@ def _metadata_issue(claim: NumericalClaim | GroupedNumericalClaim) -> str | None
             return f"The specified {label} is missing from the literal evidence components."
     forecast_words = re.compile(r"forecast|projection|projected|target|estimate|scenari|tobeprofitable")
     has_forecast_context = any(forecast_words.search(piece) for piece in pieces)
-    if claim.time_basis == "forecast" and not has_forecast_context:
+    forecast_limitation = isinstance(claim, GroupedNumericalClaim) and any(
+        issue.startswith("Forecast context was not established") for issue in claim.limitations
+    )
+    if claim.time_basis == "forecast" and not has_forecast_context and not forecast_limitation:
         return "Forecast context is absent from the evidence components."
     if claim.time_basis == "actual" and has_forecast_context:
         return "The supplied context may describe a forecast rather than an actual result."
@@ -161,6 +164,18 @@ def _verify_claims(
             conflict = potential_contradiction(
                 claim.metric, claim.source_expression, claim.evidence_components, cited,
             )
+            if not conflict and isinstance(claim, GroupedNumericalClaim) and (
+                any(_fold(part) == _fold(claim.metric) for part in claim.evidence_components)
+                and any(_fold(part) == _fold(claim.source_expression) for part in claim.evidence_components)
+                and (claim.reporting_period is None or _fold(claim.reporting_period) in _fold(claim.metric))
+            ):
+                # Grouped output may supply the name and value as separate literals.
+                # Build the expected comparison only for contradiction detection.
+                # The observed wording must still come from one linked OCR reading.
+                conflict = potential_contradiction(
+                    claim.metric, claim.source_expression,
+                    [f"{claim.source_expression} {claim.metric}"], cited,
+                )
             if conflict:
                 match = conflict
         findings.append(OCRFinding(index, label, **match))

@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from .grouped_evidence import EvidenceIdentity, ExplicitDeckItem, GroupedDeckExtraction, build_evidence_index
+from .grouped_evidence import EvidenceIdentity, ExplicitDeckItem, GroupedDeckExtraction, GroupedDeckExtractionDraft, build_evidence_index
 
+from .grouped_normalization import AuditEvent, normalize_grouped_response
 from .llm_client import OpenRouterClient, RequestMetrics
 from .pdf_processor import process_pdf
 from .schemas import DeckFacts, NumericalClaimDiagnostic, StructuredDeckExtraction
@@ -50,20 +51,35 @@ class GroupedExtractionResult:
     slide_count: int
     estimated_request_bytes: int
     schema_version: str = "grouped-v1"
+    quarantined: tuple[AuditEvent, ...] = ()
+    normalizations: tuple[AuditEvent, ...] = ()
 
 
 def extract_grouped_deck(
     path: str | Path, client: OpenRouterClient, *, source_record_id: str | None = None,
+    audit_dir: Path | None = None,
 ) -> GroupedExtractionResult:
     """Extract grouped evidence in one call with the existing application settings."""
     record_id = uuid4().hex if source_record_id is None else source_record_id.strip()
     if not record_id:
         raise ValueError("A source record identifier cannot be empty.")
+    audit = None
+
+    def parse(raw, count):
+        nonlocal audit
+        if audit_dir is not None:
+            with (audit_dir / "raw-model-response.txt").open("x", encoding="utf-8", newline="") as stream:
+                stream.write(client._redact(raw))
+        audit = normalize_grouped_response(raw, count, allow_legacy=False)
+        return audit.extraction
+
     result, count, size = _extract(
-        path, client, GroupedDeckExtraction, _GROUPED_PROMPT, 96, 20 * 1024 * 1024, 32, 16_384, "none",
+        path, client, GroupedDeckExtractionDraft, _GROUPED_PROMPT, 96, 20 * 1024 * 1024, 32, 16_384, "none",
+        parse_response=parse,
     )
     return GroupedExtractionResult(result.content, record_id, build_evidence_index(result.content, record_id),
-                                   result.metrics, count, size)
+                                   result.metrics, count, size, quarantined=audit.quarantined,
+                                   normalizations=audit.normalized)
 
 
 def extract_deck(
@@ -149,7 +165,7 @@ def inspect_numerical_claims(
 
 
 def _extract(path, client, schema, prompt_path, dpi, max_request_bytes, max_images,
-             max_output_tokens, reasoning_effort):
+             max_output_tokens, reasoning_effort, *, parse_response=None):
     if min(max_request_bytes, max_images, max_output_tokens) <= 0:
         raise ValueError("Extraction limits must be positive.")
     prompt = prompt_path.read_text(encoding="utf-8")
@@ -183,9 +199,12 @@ def _extract(path, client, schema, prompt_path, dpi, max_request_bytes, max_imag
         if envelope_bytes + image_budget + max_output_tokens > _DEEPSEEK_CONTEXT_LIMIT:
             raise ExtractionError("Estimated token budget exceeds the DeepSeek context window.")
 
+    options = {}
+    if parse_response is not None:
+        options["parse_response"] = lambda raw: parse_response(raw, len(slides))
     completion = client.complete_structured(
         prompt, schema, slides=slides, max_tokens=max_output_tokens,
-        reasoning_effort=reasoning_effort,
+        reasoning_effort=reasoning_effort, **options,
     )
     extracted = completion.content
     if isinstance(extracted, GroupedDeckExtraction):

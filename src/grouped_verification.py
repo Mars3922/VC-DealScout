@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from .chart_evidence import chart_source_issue
 from .extractor import GroupedExtractionResult
 from .grouped_evidence import ExplicitDeckItem, GroupedModel, InferredDeckItem
 from .llm_client import OpenRouterClient, OpenRouterError, RequestMetrics
@@ -16,7 +17,7 @@ from .verifier import _render_cited_slides
 
 _PROMPT = Path(__file__).resolve().parents[1] / "prompts/verification_grouped_v1.txt"
 Assessment = Literal["supports", "contradicts", "unsupported", "unresolved"]
-VerificationMethod = Literal["local_metadata", "ocr", "advisory", "policy", "dependency"]
+VerificationMethod = Literal["local_metadata", "ocr", "advisory", "policy", "dependency", "chart_source"]
 
 
 class SourceQuote(GroupedModel):
@@ -153,6 +154,11 @@ def verify_grouped_evidence(
             findings.append(ItemFinding("ocr", observation.status, observation.reason))
             if observation.status in {"potential_contradiction", "mismatch"}:
                 eligible = False
+        if numeric:
+            pages = [ocr.pages[n] for n in numeric.slide_numbers if n in ocr.pages]
+            if chart_issue := chart_source_issue(numeric, pages, observation.status if observation else None):
+                eligible = False
+                findings.append(ItemFinding("chart_source", "withheld", chart_issue))
         finding = advice.get(key)
         if finding:
             outcomes = {finding.premise_or_statement_support, finding.inference_reasoning}

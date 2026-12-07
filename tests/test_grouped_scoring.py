@@ -151,7 +151,8 @@ def test_missing_criterion_reports_zero_without_capping_advance_and_v3_keeps_its
     profile = form_profile([
         ("sector_fit", "sector", "Enterprise AI"), ("stage_and_round", "current_round", "Series A"),
         ("traction", "revenue", "Actual recurring revenue doubled"),
-        ("team", "experience", "Founders have relevant operating experience."),
+        ("team", "experience", "Founders have relevant business and technical operating experience."),
+        ("team", "track_record", "The CTO shipped billing products and the CEO grew sales."),
     ])
     result = score_grouped_profile(profile, MockScorer())
     assert result.scores["market_focus"].score == 0

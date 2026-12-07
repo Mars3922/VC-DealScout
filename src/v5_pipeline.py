@@ -68,7 +68,7 @@ def extract_v5_application_deck(
         if progress:
             progress(15, text="Extracting evidence for five criteria")
         with _client(config, transport, run_dir) as (client, measured):
-            extraction = extract_grouped_deck(pdf, client, source_record_id=run_dir.name)
+            extraction = extract_grouped_deck(pdf, client, source_record_id=run_dir.name, audit_dir=run_dir)
             stages = [StageRecord("extraction", "completed", perf_counter() - started,
                                   extraction.metrics, measured.request_bytes,
                                   prompt_version="grouped-v1", api_attempted=True)]

@@ -113,6 +113,7 @@ def grade(trial, extracted, screened, human, reviewed):
                    "numerical_claims_flagged": sum(item["review_required"] for item in ocr),
                    "profile_fields_flagged": flagged},
         "api": costs, "end_to_end_seconds": trial.get("elapsed_seconds"),
+        "human_assessment_minutes": human.get("assessment_minutes"),
     }
 
 

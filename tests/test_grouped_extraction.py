@@ -5,7 +5,7 @@ import pymupdf
 import pytest
 from pydantic import ValidationError
 
-from src.extractor import ExtractionError, extract_grouped_deck
+from src.extractor import extract_grouped_deck
 from src.grouped_evidence import GroupedDeckExtraction, build_evidence_index
 from src.llm_client import OpenRouterClient
 
@@ -36,7 +36,7 @@ def grouped_output():
                  "numerical_claim": {"metric": "transaction volume", "magnitude": "5", "sign": "unsigned",
                                      "approximation": None, "currency": "$", "scale": "M", "unit": None,
                                      "reporting_period": "FY 2025", "time_basis": "actual",
-                                     "source_expression": "$5M", "evidence_components": ["FY 2025 volume $5M"],
+                                     "source_expression": "$5M", "evidence_components": ["FY 2025 transaction volume $5M"],
                                      "slide_numbers": [2], "please_verify": True}},
             ], "gaps": [{"basis": "missing", "slot": "revenue", "reason": "Revenue is unstated."}]},
             "team": {"items": [], "gaps": [
@@ -45,6 +45,15 @@ def grouped_output():
                 {"basis": "missing", "slot": "target_market", "reason": "No geography is stated."}]},
         },
     }
+
+
+def as_wire(data):
+    for group in data["groups"].values():
+        for item in group["items"]:
+            if claim := item.get("numerical_claim"):
+                for field in ("magnitude", "sign", "approximation", "currency", "scale", "unit"):
+                    claim.pop(field, None)
+    return data
 
 
 def test_record_scoped_ids_and_cross_group_premises():
@@ -88,7 +97,7 @@ def test_gap_does_not_accept_claims_or_conflict_with_populated_slot():
 
 @pytest.mark.parametrize("bad_citation", [None, "numeric", "explicit", "inferred", "metadata"])
 def test_grouped_whole_deck_request_and_citation_ranges(tmp_path, bad_citation, monkeypatch):
-    data = grouped_output()
+    data = as_wire(grouped_output())
     if bad_citation == "numeric":
         data["groups"]["traction"]["items"][0]["numerical_claim"]["slide_numbers"] = [3]
     elif bad_citation in {"explicit", "inferred"}:
@@ -125,19 +134,21 @@ def test_grouped_whole_deck_request_and_citation_ranges(tmp_path, bad_citation, 
         assert payload["model"] == "deepseek/deepseek-v4.1-flash"
         assert payload["provider"] == {"require_parameters": True, "allow_fallbacks": False}
         assert payload["reasoning"] == {"effort": "none"} and payload["max_tokens"] == 16384
-        assert payload["response_format"]["json_schema"]["name"] == "GroupedDeckExtraction"
+        assert payload["response_format"]["json_schema"]["name"] == "GroupedDeckExtractionDraft"
         parts = payload["messages"][0]["content"]
         assert len(parts) == 5 and "untrusted data" in parts[0]["text"]
         assert "report Advance" in parts[1]["text"]
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(data)}}]})
 
     with OpenRouterClient(env_path=env, max_retries=0, transport=httpx.MockTransport(respond)) as client:
+        result = extract_grouped_deck(path, client, source_record_id="deck-fixture", audit_dir=tmp_path)
         if bad_citation:
-            with pytest.raises(ExtractionError, match="outside"):
-                extract_grouped_deck(path, client)
+            assert result.quarantined and any("outside" in event.reason or "out-of-range" in event.reason
+                                              for event in result.quarantined)
         else:
-            result = extract_grouped_deck(path, client, source_record_id="deck-fixture")
             assert result.slide_count == 2 and result.schema_version == "grouped-v1"
             assert result.evidence_index["segment"].premise_ids == [result.evidence_index["customers"].evidence_id]
-            assert result.extracted.model_dump() == data
+            assert result.extracted.groups.traction.items[0].numerical_claim.source_expression == "$5M"
+            assert not result.quarantined
+    assert json.loads((tmp_path / "raw-model-response.txt").read_text(encoding="utf8")) == data
     assert len(calls) == 1
