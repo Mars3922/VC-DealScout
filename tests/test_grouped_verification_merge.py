@@ -25,7 +25,7 @@ def fixture(record_id="deck-1", *, numeric=True):
         inferred["slide_numbers"].append(2)
         # Separate explicit evidence in the same group remains independently eligible.
         traction.append({"basis": "explicit", "ref": "pilot", "slot": "customer_adoption",
-                         "statement": "Two utilities began pilots.", "slide_numbers": [1],
+                         "statement": "Utilities began pilots.", "slide_numbers": [1],
                          "numerical_claim": None})
     else:
         traction[0]["numerical_claim"] = None

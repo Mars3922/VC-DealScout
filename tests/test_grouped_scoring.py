@@ -58,11 +58,11 @@ def test_eligible_inference_sources_and_unresolved_market_conflicts():
 
 
 @pytest.mark.parametrize(("slot", "text", "expected"), [
-    ("transaction_volume", "Actual GMV grew from $2M to $5M.", 5),
+    ("transaction_volume", "Actual GMV sustained significant growth.", 5),
     ("revenue", "Actual recurring revenue doubled year over year.", 5),
-    ("active_users", "Monthly active users grew 40% with retained cohorts and engagement.", 5),
-    ("cumulative_users", "Total registered users are 2 million.", 1),
-    ("other_traction", "Total users are 2 million.", 1),
+    ("active_users", "Monthly active users grew with retained cohorts and engagement.", 5),
+    ("cumulative_users", "Total registered users were reported.", 1),
+    ("other_traction", "Total users were reported.", 1),
     ("forecast", "Projected transaction volume next year is $5M.", 0),
     ("growth", "We project 200% growth next year.", 0),
 ])
@@ -165,7 +165,7 @@ def test_missing_criterion_reports_zero_without_capping_advance_and_v3_keeps_its
 
 def test_high_traction_score_must_cite_more_than_cumulative_users():
     profile = form_profile([
-        ("traction", "cumulative_users", "One million registrations."),
+        ("traction", "cumulative_users", "Cumulative registrations were reported."),
         ("traction", "active_users", "Monthly active users doubled."),
     ])
     prepared = prepare_grouped_scoring(profile, load_v5_rubric())
@@ -244,3 +244,177 @@ def test_market_disallows_unlisted_intermediate_anchor():
         score_grouped_profile(profile, MockScorer({"market_focus": (
             2, prepared.criteria["market_focus"].evidence_ids,
         )}))
+
+
+@pytest.mark.parametrize("prose", [
+    "ARR reached $1.2M.", "Revenue grew 40%.", "Customer churn was negative 3%.",
+    "The company has 48 customers.", "Transaction volume reached 850,000.",
+    "Raised EUR 10 million.", "Teams handled 125 shared inboxes.", "Two advisors joined.",
+])
+def test_material_numerical_prose_is_detected(prose):
+    from src.numerical_coverage import material_quantities
+
+    assert material_quantities(prose)
+
+
+def test_incidental_numbers_are_not_withheld():
+    from src.numerical_coverage import remove_numeric_clauses
+
+    sentence = "Studio 54 makes B2B tools. See slide 9. Founded in 2018. Score 4/5 under Series 1."
+    assert remove_numeric_clauses(sentence) == (sentence, ())
+
+
+def test_partial_numerical_prose_is_withheld_from_merge_and_inference_packet():
+    from dataclasses import replace
+    from src.grouped_evidence import GroupedDeckExtraction, build_evidence_index
+
+    deck = fixture(numeric=False)
+    raw = deck.extracted.model_dump()
+    group = raw["groups"]["sector_fit"]["items"]
+    group[0]["statement"] = "Utilities buy the product. It has 48 customers."
+    group[1]["rationale"] = "The company converted 25% of leads."
+    evidence = GroupedDeckExtraction.model_validate(raw)
+    deck = replace(deck, extracted=evidence, evidence_index=build_evidence_index(evidence, deck.source_record_id))
+    form = form_profile([("traction", "revenue", "It sells subscriptions. ARR reached $2M.")]).original_form
+    profile = merge_grouped_profile(form, deck, verify_grouped_evidence("unused.pdf", deck))
+    scorer = MockScorer()
+    result = score_grouped_profile(profile, scorer)
+    key = id_for(deck, "customers")
+    assert result.evidence.eligible[key].statement == "Utilities buy the product."
+    assert result.evidence.eligible[key].review_required
+    assert result.evidence.numerical_withholding[key] == ("It has 48 customers.",)
+    assert id_for(deck, "segment") in result.evidence.excluded
+    assert all(value not in json.dumps(scorer.packet) for value in ("48 customers", "25%", "$2M", "$5M"))
+    assert "It sells subscriptions." in json.dumps(scorer.packet)
+    assert profile.original_extraction.extracted.groups.sector_fit.items[0].statement.endswith("48 customers.")
+
+
+@pytest.mark.parametrize("field", ["rationale", "rubric_interpretation.statement"])
+def test_scorer_cannot_reintroduce_withheld_numbers(field):
+    class LeakingScorer(MockScorer):
+        def complete_structured(self, prompt, schema, **kwargs):
+            original = super().complete_structured(prompt, schema, **kwargs)
+            content = original.content.model_dump()
+            proposal = content["traction"]
+            if field == "rationale":
+                proposal["rationale"] = "Traction is strong because monthly user churn is -3%."
+            else:
+                proposal["rubric_interpretation"] = {
+                    "statement": "Monthly user churn is -3%.", "evidence_ids": proposal["evidence_ids"],
+                }
+            return Completion(schema.model_validate(content), original.metrics)
+
+    profile = form_profile([("traction", "retention", "Customers renew. Monthly user churn is -3%.")])
+    with pytest.raises(ValueError, match="uncovered material number") as error:
+        score_grouped_profile(profile, LeakingScorer())
+    assert error.value.fields == (f"traction.{field}",)
+
+
+def test_rationale_links_amount_to_metric_and_preserves_sign_period(monkeypatch):
+    from src.numerical_coverage import uncovered_rationale
+
+    deck = fixture()
+    claim = deck.extracted.groups.traction.items[0].numerical_claim
+    assert not uncovered_rationale("FY 2025 transaction volume was $5M.", (claim,))
+    assert uncovered_rationale("Revenue was $5M.", (claim,))
+    assert uncovered_rationale("FY 2024 transaction volume was $5M.", (claim,))
+    assert uncovered_rationale("Transaction volume was negative $5M.", (claim,))
+
+
+def test_structured_number_needs_a_verification_record_and_stays_provisional(monkeypatch):
+    deck = fixture()
+    form = form_profile([]).original_form
+    key = id_for(deck, "volume")
+    monkeypatch.setattr("src.ocr_evidence._read_pages", lambda *_: {})
+    reviewed = verify_grouped_evidence("unused.pdf", deck)
+    ready = prepare_grouped_scoring(merge_grouped_profile(form, deck, reviewed), load_v5_rubric())
+    assert ready.eligible[key].number.source_expression == "$5M"
+    assert ready.eligible[key].review_required
+    assert reviewed.items[key].findings[0].outcome == "insufficient"
+
+    def unavailable(*_):
+        raise ImportError
+
+    monkeypatch.setattr("src.ocr_evidence._read_pages", unavailable)
+    reviewed = verify_grouped_evidence("unused.pdf", deck)
+    blocked = prepare_grouped_scoring(merge_grouped_profile(form, deck, reviewed), load_v5_rubric())
+    assert key in blocked.excluded and key in blocked.numerical_withholding
+
+
+def test_rationale_recognizes_literal_seed_round_label():
+    from src.numerical_coverage import uncovered_rationale
+
+    claim = fixture().extracted.groups.traction.items[0].numerical_claim.model_copy(update={
+        "metric": "Series Seed", "reporting_period": "Sept. 2014",
+        "source_expression": "$3.1M", "evidence_components": ["Series Seed", "Sept. 2014", "$3.1M"],
+    })
+    assert not uncovered_rationale("Prior funding includes a Sept. 2014 Series Seed of $3.1M.", (claim,))
+    assert uncovered_rationale("Revenue was $3.1M.", (claim,))
+
+
+def test_independent_qualitative_churn_clause_is_kept():
+    from src.numerical_coverage import remove_numeric_clauses
+
+    assert remove_numeric_clauses("Monthly user churn is -3%, and net MRR churn is negative.") == (
+        "net MRR churn is negative.", ("Monthly user churn is -3%",),
+    )
+
+
+def test_rationale_can_restate_linked_duration_but_not_a_different_period():
+    from src.numerical_coverage import uncovered_rationale
+
+    claim = fixture().extracted.groups.traction.items[0].numerical_claim.model_copy(update={
+        "metric": "Spent", "reporting_period": "18 months", "source_expression": "$1.3m",
+    })
+    assert not uncovered_rationale("The company spent $1.3m over 18 months.", (claim,))
+    assert uncovered_rationale("The company spent $1.3m over 12 months.", (claim,))
+
+
+@pytest.mark.parametrize(("text", "outcome"), [
+    ("$1.8M left from the last seed round.", "provisional"),
+    ("$8.1M left from the last seed round.", "withheld"),
+    ("-$1.8M left from the last seed round.", "withheld"),
+    ("$1.8M raised in the last seed round.", "withheld"),
+    ("$1.8M left from the last seed round. ARR was $4M.", "withheld"),
+])
+def test_numerical_wording_fallback_vs_unsupported_scoring_basis(monkeypatch, text, outcome):
+    from dataclasses import replace
+    from src.grouped_evidence import GroupedDeckExtraction, build_evidence_index
+
+    deck = fixture(numeric=False)
+    original = fixture().extracted.groups.traction.items[0].numerical_claim
+    cash = original.model_copy(update={
+        "metric": "Left from last seed round", "source_expression": "$1.8M",
+        "reporting_period": None, "magnitude": "1.8",
+        "evidence_components": ["$1.8M", "Left from last seed round"],
+    })
+    raw = deck.extracted.model_dump()
+    raw["groups"]["traction"]["items"] = [{
+        "basis": "explicit", "ref": "cash", "slot": "capital_efficiency", "statement": "Cash remains available.",
+        "slide_numbers": [2], "numerical_claim": cash,
+    }]
+    ex = GroupedDeckExtraction.model_validate(raw)
+    deck = replace(deck, extracted=ex, evidence_index=build_evidence_index(ex, deck.source_record_id))
+    monkeypatch.setattr("src.ocr_evidence._read_pages", lambda *_: {})
+    profile = merge_grouped_profile(form_profile([]).original_form, deck, verify_grouped_evidence("unused", deck))
+
+    class RewordingScorer(MockScorer):
+        def complete_structured(self, prompt, schema, **kwargs):
+            complete = super().complete_structured(prompt, schema, **kwargs)
+            result = complete.content.model_dump()
+            result["traction"]["rationale"] = text
+            return Completion(schema.model_validate(result), complete.metrics)
+
+    if outcome == "withheld":
+        with pytest.raises(ValueError, match="uncovered material number") as failure:
+            score_grouped_profile(profile, RewordingScorer())
+        partial = failure.value.partial_scoring
+        assert len(partial.scores) == 4 and "traction" not in partial.scores
+        assert partial.decision is None and partial.rationale_reviews == {"traction.rationale": "unsupported_basis"}
+    else:
+        result = score_grouped_profile(profile, RewordingScorer())
+        score = result.scores["traction"]
+        assert score.validation_status == "provisional" and score.score == 5
+        assert score.rationale == "Selected eligible evidence: " + result.evidence.eligible[id_for(deck, "cash")].statement
+        assert text not in score.rationale
+        assert result.rationale_reviews == {"traction.rationale": "wording_only"}

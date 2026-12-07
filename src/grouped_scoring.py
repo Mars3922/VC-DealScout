@@ -14,6 +14,10 @@ from .grouped_evidence import GROUP_SLOTS, ExplicitDeckItem, GroupedModel, Group
 from .grouped_normalization import _number_fingerprints
 from .grouped_merge import GroupedProfile, GroupName
 from .llm_client import OpenRouterClient, RequestMetrics
+from .numerical_coverage import (
+    duration_quantities, literal_quantities, material_quantities, rationale_review, remove_numeric_clauses,
+    uncovered_rationale,
+)
 from .schemas import CriterionScoreValue, NonEmptyText
 from .scorer import _current_series_b
 
@@ -97,6 +101,7 @@ class GroupedScoringEvidence:
     criteria: dict[str, CriterionInput]
     missing_slots: tuple[str, ...]
     review_flags: tuple[str, ...]
+    numerical_withholding: dict[str, tuple[str, ...]]
 
 
 class RubricInterpretation(GroupedModel):
@@ -134,15 +139,17 @@ class GroupedCriterionScore:
     sources: dict[str, SourceReference]
     inferred_ids: tuple[str, ...]
     rubric_interpretation: RubricInterpretation | None = None
+    validation_status: Literal["validated", "provisional"] = "validated"
 
 
 @dataclass(frozen=True, slots=True)
 class GroupedScoringResult:
     scores: dict[str, GroupedCriterionScore]
-    decision: Decision
+    decision: Decision | None
     evidence: GroupedScoringEvidence
     metrics: RequestMetrics
     guide_version: int
+    rationale_reviews: dict[str, str]
 
 
 def load_v5_rubric(path: str | Path = _RUBRIC) -> dict:
@@ -202,7 +209,8 @@ def _team_top_anchor_possible(items):
 def _numeric_scoring_view(number):
     """Keep the selected measurement distinct from side figures in source prose."""
     stated = _number_fingerprints(number.source_expression)
-    quotes = [part for part in number.evidence_components if _number_fingerprints(part) <= stated]
+    quotes = [part for part in number.evidence_components if _number_fingerprints(part) <= stated
+              and material_quantities(part) <= literal_quantities(number.source_expression)]
     period = f", {number.reporting_period}" if number.reporting_period else ""
     description = f"{number.metric}: {number.source_expression} ({number.time_basis}{period})."
     return description, number.model_copy(update={"evidence_components": quotes})
@@ -256,6 +264,13 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
     observed = set()
     gaps = []
     flags = []
+    withheld = {}
+
+    def flag_withholding(key, fragments):
+        if fragments:
+            withheld[key] = tuple(fragments)
+            flags.append(f"{key}: numerical coverage requires review. Unsupported numbers were withheld.")
+
     if profile.original_extraction and profile.original_extraction.quarantined:
         flags.append(f"Extraction quarantined {len(profile.original_extraction.quarantined)} invalid evidence or metadata records.")
     form_target = next((slot.form.value for slot in profile.slots
@@ -272,10 +287,12 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
             else:
                 observed.add(group)
                 reason = _exclusion(group, name, slot.form.value, None)
-                if reason:
-                    excluded[key] = reason
+                statement, fragments = remove_numeric_clauses(slot.form.value)
+                flag_withholding(key, fragments)
+                if reason or not statement:
+                    excluded[key] = reason or "Material form numbers lack a linked structured claim with a verification record."
                 else:
-                    eligible[key] = ScoringItem(key, "explicit", slot.form.value,
+                    eligible[key] = ScoringItem(key, "explicit", statement,
                         SourceReference("application_form", slot.form.source_record_id, group, name, (), (), False))
         for candidate in slot.deck:
             key = candidate.identity.evidence_id
@@ -296,15 +313,37 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
                                      tuple(identity.source.slide_numbers),
                                      tuple(identity.numerical_source.slide_numbers) if identity.numerical_source else (),
                                      candidate.confirmed)
-            statement = item.statement
+            statement, fragments = remove_numeric_clauses(item.statement)
+            rationale = item.rationale if isinstance(item, InferredDeckItem) else None
+            if rationale and material_quantities(rationale):
+                fragments += (rationale,)
             if number:
-                statement, number = _numeric_scoring_view(number)
+                checked = any(f.method == "ocr" and f.outcome in {"corroborated", "insufficient", "ambiguous"}
+                              for f in candidate.review.findings)
+                allowed = literal_quantities(number.source_expression)
+                period = number.reporting_period or ""
+                if (checked and allowed and material_quantities(number.metric) <= allowed
+                        and material_quantities(period) <= duration_quantities(period)):
+                    numerical_statement, number = _numeric_scoring_view(number)
+                    statement = f"{statement} {numerical_statement}".strip()
+                    fragments = tuple(part for part in fragments if uncovered_rationale(part, (number,)))
+                else:
+                    fragments += (f"{number.metric}: {number.source_expression}",)
+                    number = None
+            flag_withholding(key, fragments)
+            if not statement or (rationale and fragments):
+                excluded[key] = "Material numerical evidence lacks safe verified claim coverage."
+                continue
             eligible[key] = ScoringItem(key, item.basis, statement, source, number, tuple(identity.premise_ids),
-                                        item.rationale if isinstance(item, InferredDeckItem) else None,
-                                        candidate.review.review_required or not candidate.confirmed)
-    for key, item in tuple(eligible.items()):
-        if not set(item.premise_ids) <= eligible.keys():
-            excluded[key] = "A supporting premise is withheld from the scoring projection."
+                                        rationale, bool(fragments) or candidate.review.review_required
+                                        or not candidate.confirmed)
+    while True:
+        blocked = [key for key, item in eligible.items()
+                   if any(premise not in eligible or premise in withheld for premise in item.premise_ids)]
+        if not blocked:
+            break
+        for key in blocked:
+            excluded[key] = "A supporting premise is withheld or partially redacted from the scoring projection."
             del eligible[key]
     criteria = {}
     for group in GROUP_SLOTS:
@@ -329,7 +368,7 @@ def prepare_grouped_scoring(profile: GroupedProfile, rubric: dict) -> GroupedSco
             exact, note, anchor_ids = _market_anchor(items, rubric["policy"][group])
         criteria[group] = CriterionInput(coverage, tuple(item.evidence_id for item in items), maximum, exact, note,
                                          anchor_ids)
-    return GroupedScoringEvidence(eligible, excluded, criteria, tuple(gaps), tuple(dict.fromkeys(flags)))
+    return GroupedScoringEvidence(eligible, excluded, criteria, tuple(gaps), tuple(dict.fromkeys(flags)), withheld)
 
 
 class GroupedScoreValidationError(ValueError):
@@ -352,61 +391,109 @@ def score_grouped_profile(
         packet, ensure_ascii=False, default=lambda value: value.isoformat() if isinstance(value, date) else value.model_dump(mode="json")
     )
     if record_context:
-        record_context({"output_token_limit": 4096, "criterion_inputs": packet["criterion_inputs"]})
+        record_context({"output_token_limit": 4096, "criterion_inputs": packet["criterion_inputs"],
+                        "numerical_withholding_ids": tuple(evidence.numerical_withholding)})
     options = {"observe_response": observe_response} if observe_response else {}
     response = client.complete_structured(prompt, GroupedScoreResponse, max_tokens=4096,
                                           reasoning_effort="none", **options)
     result = {}
     flags = list(evidence.review_flags)
+    failures = []
+    review_notes = {}
     for group, proposed in response.content:
-        bound = evidence.criteria[group]
-        ids = tuple(proposed.evidence_ids)
-        invalid_fields = []
-        if not set(ids) <= set(bound.evidence_ids) or bool(ids) != (bound.coverage == "supported"):
-            invalid_fields.append("evidence_ids")
-        if proposed.score > bound.maximum or (bound.exact is not None and proposed.score != bound.exact):
-            invalid_fields.append("score")
-        if invalid_fields:
-            raise GroupedScoreValidationError(
-                f"Invalid V5 score or evidence selection for {group}.", group, invalid_fields)
-        interpretation = proposed.rubric_interpretation
-        if interpretation is not None and (
-            not interpretation.evidence_ids
-            or len(interpretation.evidence_ids) != len(set(interpretation.evidence_ids))
-            or not set(interpretation.evidence_ids) <= set(ids)
-        ):
-            raise GroupedScoreValidationError(
-                f"Rubric interpretation for {group} must cite selected eligible evidence.", group, ("rubric_interpretation.evidence_ids",))
-        chosen = [evidence.eligible[key] for key in ids]
-        if group == "traction" and chosen and all(_cumulative_only(item) for item in chosen) and (
-            proposed.score > rubric["policy"]["traction"]["cumulative_users_only_maximum"]
-        ):
-            raise GroupedScoreValidationError(
-                "A high traction score cannot cite only cumulative users.", group, ("score", "evidence_ids"))
-        if group == "team" and proposed.score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
-            raise GroupedScoreValidationError(
-                "Team 5 must cite relevant experience and track-record evidence.", group, ("score", "evidence_ids"))
-        if group == "market_focus" and str(proposed.score) not in rubric["criteria"][group]["anchors"]:
-            raise GroupedScoreValidationError(
-                "Market Focus must use a confirmed market anchor.", group, ("score",))
-        if bound.anchor_evidence_ids and not set(ids).intersection(bound.anchor_evidence_ids):
-            raise GroupedScoreValidationError(
-                "The market-focus score must cite evidence for its applicable anchor.", group, ("evidence_ids",))
-        inferred = tuple(item.evidence_id for item in chosen if item.basis == "inferred")
-        rationale = proposed.rationale
-        if interpretation:
-            rationale += " Rubric interpretation: " + interpretation.statement
-        if inferred:
-            rationale += " Relies on inferred evidence: " + ", ".join(inferred) + "."
-            flags.append(f"{group}: scoring relied on deck inference.")
-        if any(item.review_required for item in chosen):
-            flags.append(f"{group}: cited evidence remains provisional or flagged for review.")
-        if bound.coverage == "unresolved":
-            flags.append(f"{group}: evidence is unresolved or insufficient for scoring.")
-        result[group] = GroupedCriterionScore(proposed.score, rationale, bound.coverage, ids,
-                                             {item.evidence_id: item.source for item in chosen}, inferred, interpretation)
+        try:
+            result[group] = _validate_criterion(group, proposed, evidence, rubric, flags, review_notes)
+        except GroupedScoreValidationError as error:
+            failures.append(error)
+    if failures:
+        primary = failures[0]
+        primary.fields = tuple(field for error in failures for field in error.fields)
+        primary.criterion_failures = tuple({"fields": error.fields, "message": str(error)} for error in failures)
+        primary.partial_scoring = GroupedScoringResult(
+            result, None, evidence, response.metrics, rubric["guide_version"], review_notes,
+        )
+        raise primary
     missing = tuple(group for group, item in result.items() if item.coverage == "missing")
     decision = calculate_decision({group: item.score for group, item in result.items()}, rubric,
                                   missing_facts=evidence.missing_slots, missing_criteria=missing,
                                   review_flags=tuple(flags))
-    return GroupedScoringResult(result, decision, evidence, response.metrics, rubric["guide_version"])
+    return GroupedScoringResult(result, decision, evidence, response.metrics, rubric["guide_version"], review_notes)
+
+
+def _validate_criterion(group, proposed, evidence, rubric, flags, review_notes):
+    bound = evidence.criteria[group]
+    ids = tuple(proposed.evidence_ids)
+    invalid_fields = []
+    if not set(ids) <= set(bound.evidence_ids) or bool(ids) != (bound.coverage == "supported"):
+        invalid_fields.append("evidence_ids")
+    if proposed.score > bound.maximum or (bound.exact is not None and proposed.score != bound.exact):
+        invalid_fields.append("score")
+    if invalid_fields:
+        raise GroupedScoreValidationError(
+            f"Invalid V5 score or evidence selection for {group}.", group, invalid_fields)
+    interpretation = proposed.rubric_interpretation
+    if interpretation is not None and (
+        not interpretation.evidence_ids
+        or len(interpretation.evidence_ids) != len(set(interpretation.evidence_ids))
+        or not set(interpretation.evidence_ids) <= set(ids)
+    ):
+        raise GroupedScoreValidationError(
+            f"Rubric interpretation for {group} must cite selected eligible evidence.", group, ("rubric_interpretation.evidence_ids",))
+    chosen = [evidence.eligible[key] for key in ids]
+    if group == "traction" and chosen and all(_cumulative_only(item) for item in chosen) and (
+        proposed.score > rubric["policy"]["traction"]["cumulative_users_only_maximum"]
+    ):
+        raise GroupedScoreValidationError(
+            "A high traction score cannot cite only cumulative users.", group, ("score", "evidence_ids"))
+    if group == "team" and proposed.score == rubric["scoring"]["maximum"] and not _team_top_anchor_possible(chosen):
+        raise GroupedScoreValidationError(
+            "Team 5 must cite relevant experience and track-record evidence.", group, ("score", "evidence_ids"))
+    if group == "market_focus" and str(proposed.score) not in rubric["criteria"][group]["anchors"]:
+        raise GroupedScoreValidationError(
+            "Market Focus must use a confirmed market anchor.", group, ("score",))
+    if bound.anchor_evidence_ids and not set(ids).intersection(bound.anchor_evidence_ids):
+        raise GroupedScoreValidationError(
+            "The market-focus score must cite evidence for its applicable anchor.", group, ("evidence_ids",))
+    rationale = proposed.rationale
+    text_checks = [("rationale", rationale, chosen)]
+    if interpretation:
+        text_checks.append(("rubric_interpretation.statement", interpretation.statement,
+                            [evidence.eligible[key] for key in interpretation.evidence_ids]))
+    provisional = False
+    for field, text, sources in text_checks:
+        citations = re.findall(r"\bev-[a-f0-9]{4,64}(?![a-z0-9])", text, re.I)
+        for citation in citations:
+            if sum(item.evidence_id.startswith(citation.casefold()) for item in sources) != 1:
+                review_notes[f"{group}.{field}"] = "unsupported_reference"
+                raise GroupedScoreValidationError(
+                    f"Scoring {field} for {group} refers to unselected or ambiguous evidence.", group, (field,))
+        outcome = rationale_review(text, tuple(item.number for item in sources if item.number))
+        if outcome:
+            review_notes[f"{group}.{field}"] = outcome
+        if outcome == "unsupported_basis":
+            raise GroupedScoreValidationError(
+                f"Scoring {field} for {group} contains an uncovered material number with no safe literal match.",
+                group, (field,))
+        if outcome == "wording_only":
+            provisional = True
+            if field == "rationale":
+                rationale = "Selected eligible evidence: " + " | ".join(item.statement for item in chosen)
+            else:
+                interpretation = None
+    if provisional:
+        flags.append(f"{group}: numerical rationale wording quarantined. Review the selected evidence.")
+    inferred = tuple(item.evidence_id for item in chosen if item.basis == "inferred")
+    if interpretation:
+        rationale += " Rubric interpretation: " + interpretation.statement
+    if inferred:
+        rationale += " Relies on inferred evidence: " + ", ".join(inferred) + "."
+        flags.append(f"{group}: scoring relied on deck inference.")
+    if any(item.review_required for item in chosen):
+        flags.append(f"{group}: cited evidence remains provisional or flagged for review.")
+    if bound.coverage == "unresolved":
+        flags.append(f"{group}: evidence is unresolved or insufficient for scoring.")
+    return GroupedCriterionScore(
+        proposed.score, rationale, bound.coverage, ids,
+        {item.evidence_id: item.source for item in chosen}, inferred, interpretation,
+        "provisional" if provisional else "validated",
+    )

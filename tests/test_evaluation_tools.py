@@ -56,8 +56,15 @@ def test_metrics_separate_support_corrob_and_missing():
     assert scored["criterion_within_one"]["fraction"] == 1
     assert scored["unsupported_claims"]["human_labels"] == {"unsupported": 1}
     assert scored["ocr"] == {"corroborated": 1}
-    summary = summarize([scored, scored, {**scored, "total": 51, "verdict": "ask_for_more"}])
+    provisional = summarize([scored, scored, scored])
+    assert provisional["completed"] == 0 and provisional["provisional"] == 3
+    assert provisional["criterion_within_one"]["graded"] == 0
+    assert provisional["by_validation_outcome"]["provisional"]["criterion_within_one"]["graded"] == 3
+    checked = {**scored, "validation_outcome": "validated"}
+    summary = summarize([checked, checked, {**checked, "total": 51, "verdict": "ask_for_more"},
+                         {**scored, "validation_outcome": "incomplete", "verdict": None, "total": None}])
     assert summary["three_completed"] and not summary["unanimous"]
+    assert summary["incomplete"] == 1
     assert summary["score_range"] == 2 and summary["pairwise_verdict_agreement"]["correct"] == 1
     assert summary["api"]["cost"]["reported"] is None
 

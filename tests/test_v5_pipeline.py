@@ -191,7 +191,7 @@ def test_evaluation_runner_uses_v5_with_mock_transport(local_environment, monkey
     assert runner.run(pdf, out, "v5") is not bad_response
     manifest = json.loads((out / "trial.json").read_bytes())
     assert manifest["configuration"]["workflow"] == "v5"
-    assert manifest["status"] == ("incomplete" if bad_response else "evidence_limited")
+    assert manifest["status"] == ("incomplete" if bad_response else "provisional")
     if bad_response:
         assert manifest["failure"]["issues"][0]["path"] == ["sector_fit", "score"]
         assert load_v5_record(Path(manifest["screening"]).read_bytes())["decision"] is None
@@ -244,7 +244,12 @@ def test_scoring_failure_preserves_verified_evidence_and_audit(local_environment
     result = run_v5_screening(make_form(), deck, config, transport=httpx.MockTransport(fail))
     assert calls == ["GroupedDeckExtractionDraft", "scoring attempt"]
     assert result.assessment_completeness == "incomplete"
-    assert result.human_review_required and result.scoring is result.decision is None
+    assert result.human_review_required and result.decision is None
+    if defect == "interpretation":
+        assert result.scoring.decision is None
+        assert "sector_fit" not in result.scoring.scores and len(result.scoring.scores) == 4
+    else:
+        assert result.scoring is None
     assert result.verification is deck.verification and any(slot.deck for slot in result.profile.slots)
     assert result.stages[-1].status == "failed"
     assert result.stages[-1].api_attempted

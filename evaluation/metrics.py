@@ -58,6 +58,13 @@ def grade(trial, extracted, screened, human, reviewed):
              if name in scoring and name in human.get("criteria", {})]
     verdict = decision.get("verdict")
     verdict_graded = bool(verdict and human.get("verdict"))
+    if not verdict:
+        outcome = "incomplete"
+    elif (screened.get("assessment_completeness") in {"provisional", "evidence_limited"}
+          or screened.get("human_review_required")):
+        outcome = "provisional"
+    else:
+        outcome = "validated"
     claim_labels = reviewed.get("claims", {})
     claim_count = (sum(bool(item.get("numerical_claim")) for item in items.values()) if grouped
                    else len(section.get("numerical_claims", [])))
@@ -94,7 +101,9 @@ def grade(trial, extracted, screened, human, reviewed):
                       "attempted_calls": max(len(metrics), len(trial.get("calls", {})))}
     return {
         **grouped_results,
-        "status": trial["status"], "facts": fact_results, "fact_accuracy": ratio(correct, graded),
+        "status": trial["status"], "validation_outcome": outcome,
+        "criterion_validation": {key: value.get("validation_status", "validated") for key, value in scoring.items()},
+        "facts": fact_results, "fact_accuracy": ratio(correct, graded),
         "citation_reference_overlap": ratio(citations_matched, citations_graded),
         "citation_accuracy": ratio(checked_citations["supported"], checked_citations["supported"] + checked_citations["unsupported"]),
         "citation_in_range": ratio(citations_in_range, citations_total),
@@ -118,7 +127,9 @@ def grade(trial, extracted, screened, human, reviewed):
 
 
 def summarize(runs):
-    successful = [r for r in runs if r["verdict"]]
+    categories = {name: [r for r in runs if r["validation_outcome"] == name]
+                  for name in ("validated", "provisional", "incomplete")}
+    successful = categories["validated"]
     def numeric(value):
         if isinstance(value, dict):
             return value["numerator"] / value["denominator"]
@@ -126,9 +137,19 @@ def summarize(runs):
     totals = [numeric(r["total"]) for r in successful]
     verdict_pairs = list(combinations([r["verdict"] for r in successful], 2))
     result = {key: ratio(sum(r[key]["correct"] for r in runs), sum(r[key]["graded"] for r in runs))
-              for key in ("fact_accuracy", "citation_accuracy", "citation_reference_overlap", "citation_in_range",
-                          "criterion_within_one", "verdict_agreement")}
-    result.update(runs=len(runs), completed=len(successful), three_completed=len(successful) == 3,
+              for key in ("fact_accuracy", "citation_accuracy", "citation_reference_overlap", "citation_in_range")}
+    scoring_metrics = ("criterion_within_one", "verdict_agreement")
+    by_outcome = {
+        name: {"runs": len(group), **{
+            key: ratio(sum(r[key]["correct"] for r in group), sum(r[key]["graded"] for r in group))
+            for key in scoring_metrics
+        }}
+        for name, group in categories.items()
+    }
+    result.update({key: by_outcome["validated"][key] for key in scoring_metrics})
+    result.update(runs=len(runs), completed=len(successful), provisional=len(categories["provisional"]),
+                  incomplete=len(categories["incomplete"]), by_validation_outcome=by_outcome,
+                  three_completed=len(successful) == 3,
                   unanimous=len(successful) == 3 and len({r["verdict"] for r in successful}) == 1,
                   verdicts=dict(Counter(r["verdict"] for r in successful)),
                   pairwise_verdict_agreement=ratio(sum(a == b for a,b in verdict_pairs), len(verdict_pairs)),

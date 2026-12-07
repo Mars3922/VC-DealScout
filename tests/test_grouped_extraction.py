@@ -22,7 +22,7 @@ def grouped_output():
         "groups": {
             "sector_fit": {"items": [
                 {"basis": "explicit", "ref": "customers", "slot": "primary_customers",
-                 "statement": "Three utilities are paying customers.", "slide_numbers": [1],
+                 "statement": "Utilities are paying customers.", "slide_numbers": [1],
                  "numerical_claim": None},
                 {"basis": "inferred", "ref": "segment", "slot": "sector",
                  "statement": "The service appears to target utilities.", "slide_numbers": [1],

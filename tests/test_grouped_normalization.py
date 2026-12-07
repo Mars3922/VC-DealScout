@@ -161,15 +161,21 @@ def test_wire_quarantines_unanchored_or_ambiguous_amounts_and_extra_interpretati
     assert any(item.ref == "volume" for item in checked.quarantined)
 
 
-def test_archived_final_front_wrapped_churn_is_withheld(monkeypatch):
+@pytest.mark.parametrize(("archive", "metric", "parts"), [
+    ("front-v5-literal-live-7531e1cb87/run-1", "monthly user churn", ["-3%", "monthly user churn"]),
+    ("v5-five-tuning-faba24cc3e/frontapp/run-1", "monthly user churn", ["-3% monthly user churn"]),
+    ("v5-final-five-1ebd4d84da/frontapp/run-1", "monthly user churn",
+     ['Reported "monthly user churn" of "-3%"']),
+    ("v5-stabilization-cdeb66a8f81a/frontapp/run-1", "User Churn", ["-3% monthly user churn"]),
+])
+def test_archived_front_churn_is_withheld(monkeypatch, archive, metric, parts):
     from src.extractor import GroupedExtractionResult
     from src.grouped_merge import GroupedApplicationForm, merge_grouped_profile
     from src.grouped_scoring import load_v5_rubric, prepare_grouped_scoring
     from src.grouped_verification import verify_grouped_evidence
     from src.llm_client import RequestMetrics
 
-    trial_dir = (Path(__file__).resolve().parents[1]
-                 / "results/v5-final-five-1ebd4d84da/frontapp/run-1")
+    trial_dir = Path(__file__).resolve().parents[1] / "results" / archive
     if not trial_dir.is_dir():
         pytest.skip("Private archived tuning records are unavailable.")
     trial = json.loads((trial_dir / "trial.json").read_bytes())
@@ -184,8 +190,8 @@ def test_archived_final_front_wrapped_churn_is_withheld(monkeypatch):
         saved["slide_count"], saved["estimated_request_bytes"],
     )
     churn = next(item for item in checked.extraction.groups.traction.items
-                 if getattr(item, "numerical_claim", None) and item.numerical_claim.metric == "monthly user churn")
-    assert list(churn.numerical_claim.evidence_components) == ['Reported "monthly user churn" of "-3%"']
+                 if getattr(item, "numerical_claim", None) and item.numerical_claim.metric == metric)
+    assert list(churn.numerical_claim.evidence_components) == parts
     churn_id = identity[churn.ref].evidence_id
     pages = deck["verification"]["ocr"]["pages"]
     monkeypatch.setattr("src.ocr_evidence._read_pages", lambda _, numbers: {
@@ -230,3 +236,33 @@ def test_wrapped_numeric_literal_still_requires_reliable_ocr_association(monkeyp
     result = verify_grouped_numerical_claims("unused.pdf", {"id": claim})
     assert result.findings[0].status == expected
     assert list(claim.evidence_components) == [context]
+
+
+@pytest.mark.parametrize(("observations", "expected"), [
+    (["~7% quarterly cancellation rate, -7% net revenue cancellation rate."], "potential_contradiction"),
+    (["~7% annual cancellation rate", "-7% net revenue cancellation rate"], "insufficient"),
+    (["-7% quarterly cancellation rate", "~7% quarterly cancellation rate"], "ambiguous"),
+    (["-7% quarterly cancellation rate", "~7% annual cancellation rate"], "corroborated"),
+])
+def test_qualified_metric_is_matched_as_one_source_association(monkeypatch, observations, expected):
+    from src.ocr_evidence import verify_grouped_numerical_claims
+
+    data = example()
+    numeric = data["groups"]["traction"]["items"][0]["numerical_claim"]
+    numeric.update(metric="Cancellation Rate", magnitude="7", sign="negative", currency=None,
+                   scale=None, unit="percent", reporting_period=None, time_basis="actual",
+                   source_expression="-7%", evidence_components=["-7% quarterly cancellation rate"])
+    checked = normalize_grouped_response(json.dumps(data), 2)
+    claim = checked.extraction.groups.traction.items[0].numerical_claim
+    blocks = [
+        {"text": line, "confidence": .99,
+         "box_px": [[0, i * 20], [90, i * 20], [90, i * 20 + 10], [0, i * 20 + 10]]}
+        for i, line in enumerate(observations)
+    ]
+    monkeypatch.setattr("src.ocr_evidence._read_pages", lambda *_: {
+        2: {"deck": "test", "slide": 2, "width": 100, "height": 100, "blocks": blocks}
+    })
+    finding, = verify_grouped_numerical_claims("unused.pdf", {"id": claim}).findings
+    assert finding.status == expected
+    assert finding.review_required is (expected != "corroborated")
+    assert claim.metric == "Cancellation Rate" and claim.source_expression == "-7%"

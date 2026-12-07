@@ -196,6 +196,52 @@
 
 **Caveat.** All 234 tests passed offline. The OCR replay still leaves 11 numerical readings insufficient, including ARR and MRR growth. The replay produced no scores, and live scoring reliability remains unmeasured after the fix.
 
+### Live gate · Completion recovered, Front churn still escaped
+
+**Key message.** Five of five screens completed and retained scoring responses and telemetry. Completion and valid evidence are distinct outcomes.
+
+**Evidence and demo.** Show the scoring audit for a successful request, then compare slide 9 with the live Front rationale. The archived quote-wrapper case was caught offline, but the shorter live metric label “User Churn” missed the monthly qualifier. The scorer cited −3% while the slide’s OCR reads approximately 3%. The same run withheld a $90,000 axis tick and corroborated $1.4m ARR. [Live stabilization report](results/v5-stabilization-cdeb66a8f81a/STABILIZATION_REPORT.md)
+
+**Caveat.** One run per tuning deck establishes observed completion for this batch. All results remained evidence limited. Human agreement was 14/25 criteria and 1/5 verdicts. No held-out evaluation or configuration freeze occurred.
+
+### Churn smoke test · A number can bypass a numerical check
+
+**Key message.** Structured claim verification caught five archived churn variants, yet the live model put the same wrong sign in prose without a structured claim. The scorer cited it.
+
+**Why it matters and demo.** Show the archived “User Churn” claim passing through the corrected monthly qualifier match. Then show the live evidence item with a null numerical claim, the absence of slide 9 in the OCR record, and the Traction rationale citing negative 3%. The contrast explains why a reliable verifier still needs coverage over what reaches scoring. [Archived replay](results/front-churn-smoke-4e60253b0836/archived-replay.json) · [Live smoke audit](results/front-churn-smoke-4e60253b0836/smoke-audit.json)
+
+**Caveat.** All 241 offline tests passed and the single live screen completed. The live bypass blocks freeze readiness. No additional test deck was run.
+
+### Numerical coverage · Gate the entire scoring packet
+
+**Key message.** The coverage check catches a material number even when the extractor leaves it in prose. A separate check catches numbers introduced by the scorer.
+
+**Evidence and demo.** Show original Front slide evidence, the scoring projection, and the score audit side by side. Six archived V5 variants stayed out of the packet. In the live run, the original negative 3% claim was retained for review, withheld from scoring, and absent from the raw scoring response. The run stayed incomplete because the rationale checker initially rejected a valid seed-round reference. The saved response passed offline after that recognition and exact reporting-duration handling were corrected. [Live diagnostic](results/front-coverage-smoke-7e89f4251743/smoke-audit.json) · [Final offline replay](results/front-coverage-smoke-7e89f4251743/final-offline-replay.json)
+
+**Caveat.** All 258 tests passed offline. The corrected validator has no fresh live result, and freeze readiness remains unconfirmed. Clause-based filtering is conservative when qualitative and numerical claims cannot safely be separated.
+
+### Final Front gate · A valid citation can still be rejected
+
+**Key message.** The safeguard withheld a detected churn contradiction, and the scoring validator rejected a supported cash reference. The system preserved the evidence and asked for human review without publishing a verdict.
+
+**Evidence and demonstration.** Show slide 9 OCR against the extracted −3% churn claim, then contrast the blocked claim with the correctly linked $1.8M remaining from the seed round on slide 14. The latter matched the saved structured value, but the rule-based rationale matcher did not recognize the phrase as a metric. Replay the saved incomplete memo to show what a reviewer can recover. [Evidence and failure audit](results/front-final-freeze-gate-9703673a7b68/evidence-audit.json)
+
+**Caveat.** This was one live Front run and it did not complete scoring. The result supports the failure-handling design and leaves freeze readiness unresolved.
+
+### Score validation and rationale review are separate
+
+**Key message.** A harmless wording mismatch can be quarantined without discarding an otherwise valid score. A contradiction or unsupported scoring basis still blocks a verdict.
+
+**Evidence and demo.** Replay the archived Front $1.8M wording failure with the original response, cited evidence, and deterministic fallback. Show its provisional label beside an incomplete test case with one score withheld. Evaluation reports both separately from validated screens. [Archived scoring replay](results/front-rationale-smoke-bbf9d16de403/archived-scoring-replay.json) · [Regression tests](tests/test_grouped_scoring.py)
+
+**Caveat.** All 263 offline tests passed. The one new Front extraction returned no criterion evidence items, so scoring was never called. The change has no fresh live scoring result and the configuration remains unfrozen. [Live audit](results/front-rationale-smoke-bbf9d16de403/live-audit.json)
+
+### Evaluation freeze · Measure the failures
+
+**Key message.** Freeze the configuration before looking at held-out decks. Measure all 15 attempts, including empty, incomplete and provisional screens.
+
+**Evidence and demo.** Show the tag and a five-by-three run grid. Highlight Run 1 as preselected for the original targets. Report observed stability and process metrics alongside a pending independent grading column. [Evaluation protocol](evaluation/README.md)
+
 ## Update before presentation
 
 - Add V5 only after approval and implementation. Show the rubric change that materially affects a case, with an example and a source.

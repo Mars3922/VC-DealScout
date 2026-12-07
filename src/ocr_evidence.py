@@ -103,7 +103,7 @@ def _metadata_issue(claim: NumericalClaim | GroupedNumericalClaim) -> str | None
     ):
         return "The literal number is missing from the evidence components."
     for label, value in (
-        ("metric", claim.metric), ("currency", claim.currency), ("scale", claim.scale),
+        ("metric", claim.metric.replace("_", " ")), ("currency", claim.currency), ("scale", claim.scale),
         ("unit", claim.unit), ("period", claim.reporting_period),
     ):
         if value is not None and not any(_fold(value) in piece for piece in pieces):
@@ -149,6 +149,39 @@ def _source_parts(claim: NumericalClaim | GroupedNumericalClaim) -> tuple[str, .
     return parts
 
 
+_CADENCE = re.compile(r"(?:daily|weekly|monthly|quarterly|annual|annually|yearly|semiannual)\s+", re.I)
+
+
+def _qualified_comparison(claim: NumericalClaim | GroupedNumericalClaim, parts: tuple[str, ...]):
+    """Use a literal inline cadence and metric as one indivisible OCR association."""
+    metric = " ".join(claim.metric.casefold().replace("_", " ").split())
+    expression = " ".join(claim.source_expression.casefold().split())
+    qualifiers = set()
+    for part in parts:
+        for clause in re.split(r"[,;](?=\s)|(?<=\.)\s+", part):
+            clause = " ".join(clause.casefold().split()).rstrip(".")
+            if pair := _REPORTED_PAIR.fullmatch(clause):
+                if _fold(pair[2]) != _fold(expression):
+                    continue
+                names = (pair[1],)
+            else:
+                names = []
+                if clause.startswith(expression + " "):
+                    names.append(clause[len(expression):].strip())
+                if clause.endswith(" " + expression):
+                    name = clause[:-len(expression)].strip().rstrip(":=")
+                    names.append(re.sub(r"\s+(?:was|of)$", "", name))
+            for name in names:
+                if _CADENCE.match(metric) and name == metric:
+                    qualifiers.add(name)
+                elif (cadence := _CADENCE.match(name)) and name[cadence.end():] == metric:
+                    qualifiers.add(name)
+    if len(qualifiers) != 1:
+        return None
+    qualified_metric = qualifiers.pop()
+    return qualified_metric, (f"{claim.source_expression} {qualified_metric}",)
+
+
 def _verify_claims(
     path: str | Path, claims: list[tuple[str, NumericalClaim | GroupedNumericalClaim]],
 ) -> OCRReport:
@@ -179,7 +212,12 @@ def _verify_claims(
         cited = [pages[number] for number in dict.fromkeys(claim.slide_numbers)]
         parts = _source_parts(claim)
         match = match_claim(parts, cited)
-        if match["status"] in {"insufficient", "mismatch"}:
+        qualified = _qualified_comparison(claim, parts)
+        if qualified and (comparison := potential_contradiction(
+            qualified[0], claim.source_expression, qualified[1], cited,
+        )):
+            match = comparison
+        elif match["status"] in {"insufficient", "mismatch"}:
             conflict = potential_contradiction(claim.metric, claim.source_expression, parts, cited)
             if (not conflict and isinstance(claim, GroupedNumericalClaim)
                     and any(_fold(part) == _fold(claim.metric) for part in parts)

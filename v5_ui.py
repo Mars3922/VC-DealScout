@@ -37,15 +37,16 @@ def render_v5_memo(record):
     review = record.get("human_review_required", False)
     if decision is None:
         st.warning("Incomplete screening · Human review required")
-        st.text("Scoring failed. Extracted evidence and verification findings are available for review.")
+        st.text("No final verdict is available. Only criteria that passed validation are shown.")
         with st.expander("Preserved evidence and verification"):
             st.json({"profile": record["profile"], "verification": record.get("verification")})
-        _render_v5_performance(record)
-        return
-    verdict = _label(decision["verdict"])
-    st.subheader(f"{_total(decision['total'])}/100 · {verdict}")
-    if review:
-        st.warning("Provisional screening · Human review required")
+    else:
+        st.subheader(f"{_total(decision['total'])}/100 · {_label(decision['verdict'])}")
+        if review:
+            st.warning("Provisional screening · Human review required")
+        else:
+            st.caption("Complete screening · Validation passed")
+    decision = decision or {}
     for reason in decision.get("override_reasons", ()):
         st.text(reason)
     if decision.get("review_flags"):
@@ -54,15 +55,24 @@ def render_v5_memo(record):
                 st.text(flag)
     if decision.get("missing_information"):
         st.caption("Missing information is reported separately from the verdict.")
-    evidence = record["scoring"]["evidence"]["eligible"]
+    scoring = record.get("scoring")
+    if not scoring:
+        _render_v5_performance(record)
+        return
+    evidence = scoring["evidence"]["eligible"]
     verification = record.get("verification") or {}
     if verification.get("advisory_error"):
         st.warning(verification["advisory_error"])
     slots = record["profile"]["slots"]
     for group, label in CRITERIA.items():
-        score = record["scoring"]["scores"][group]
+        score = scoring["scores"].get(group)
+        if score is None:
+            st.caption(f"{label} · Score withheld")
+            continue
         with st.expander(f"{label} · {score['score']}/5 · {record['weights'][group]}% weight"):
             st.caption(f"Evidence coverage · {_label(score['coverage'])}")
+            if score.get("validation_status") == "provisional":
+                st.caption("Provisional criterion · Original wording quarantined")
             st.text(score["rationale"])
             for key in score["evidence_ids"]:
                 item = evidence[key]
