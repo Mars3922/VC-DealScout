@@ -1,0 +1,7 @@
+-r ../requirements.txt
+-r ../requirements-ocr.txt
+streamlit==1.68.0
+PyMuPDF==2.2
+httpx==0.29.0
+pydantic==2.14.4
+python-dotenv==1.2.4

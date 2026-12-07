@@ -9,6 +9,7 @@
 *api[_-]key*
 *credentials*.json
 secrets/
+**/.streamlit/secrets.toml
 .venv/
 
 # Python caches

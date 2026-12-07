@@ -165,7 +165,7 @@ def _saved_demo() -> None:
     render_memo(record)
 
 
-def main() -> None:
+def main(**screening_options) -> None:
     st.set_page_config(page_title="VC DealScout", layout="wide")
     st.html((ROOT / "screening_ui.css").read_text(encoding="utf-8"))
     st.title("VC DealScout")
@@ -173,7 +173,7 @@ def main() -> None:
 
     screening, saved = st.tabs(["Screening", "Saved Results"])
     with screening:
-        render_v5_application(ROOT / "results")
+        render_v5_application(ROOT / "results", **screening_options)
     with saved:
         render_v5_replay()
     st.caption("Drafted with assistance from Codex (OpenAI), based on Sijie Ma's direction.")

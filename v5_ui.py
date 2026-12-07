@@ -1,5 +1,6 @@
 """Streamlit V5 application and read-only memo replay."""
 
+from contextlib import nullcontext
 import re
 from uuid import uuid4
 
@@ -232,7 +233,7 @@ def _review_item(candidate, slot, profile, actions):
                 st.rerun()
 
 
-def render_v5_application(results_dir):
+def render_v5_application(results_dir, *, job=nullcontext, check_deck=None, require_ocr=False):
     config = PipelineConfig(results_dir=results_dir)
     state = st.session_state
     actions = state.setdefault("v5_actions", {})
@@ -247,9 +248,14 @@ def render_v5_application(results_dir):
     if extract:
         progress = st.progress(0, text="Reading PDF")
         try:
-            pdf = _stage_pdf(uploaded.getvalue(), results_dir)
-            state["v5_deck"] = extract_v5_application_deck(pdf, config, advisory=advisory,
-                                                            progress=progress.progress)
+            with job(config) as active:
+                pdf = _stage_pdf(uploaded.getvalue(), active.results_dir)
+                if check_deck:
+                    check_deck(pdf)
+                deck = extract_v5_application_deck(pdf, active, advisory=advisory, progress=progress.progress)
+                if require_ocr and deck.verification.ocr.status == "unavailable":
+                    raise ValueError("OCR could not run on this host.")
+            state["v5_deck"] = deck
             actions.clear()
             _invalidate()
         except (OpenRouterError, ValueError, OSError) as error:
@@ -303,8 +309,10 @@ def render_v5_application(results_dir):
         _invalidate()
         bar = st.progress(0, text="Preparing merged evidence")
         try:
-            result = run_v5_screening(form, deck, config, actions=tuple(actions.values()), progress=bar.progress, preliminary=True)
-            state["v5_result"] = (result.run_dir / "result.json").read_bytes()
+            with job(config) as active:
+                result = run_v5_screening(form, deck, active, actions=tuple(actions.values()),
+                                          progress=bar.progress, preliminary=True)
+                state["v5_result"] = (result.run_dir / "result.json").read_bytes()
         except (OpenRouterError, ValueError, OSError) as error:
             _show_error(error)
         finally:
